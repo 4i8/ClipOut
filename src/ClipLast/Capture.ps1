@@ -240,10 +240,21 @@ function Initialize-ClipLast {
     }
 
     $script:Cl.Path = Join-Path $root "session-$PID.log"
-    try { if (Test-Path -LiteralPath $script:Cl.Path) { Remove-Item -LiteralPath $script:Cl.Path -Force } } catch { }
-    if (-not (Start-ClTranscript)) {
-        Write-Warning 'ClipLast: could not start the capture transcript, cl is disabled.'
-        return
+    # When the module is re-imported in the same window (an update, Import-Module -Force)
+    # the transcript of the previous instance is still running on this file. Keep using
+    # it: the file is locked, and a second transcript on it would garble the recording.
+    $alive = Test-ClTranscriptAlive
+    if ($alive -ne $true) {
+        $removed = $true
+        try {
+            if (Test-Path -LiteralPath $script:Cl.Path) { Remove-Item -LiteralPath $script:Cl.Path -Force -ErrorAction Stop }
+        } catch { $removed = $false }
+        # could not look inside the engine and the file is locked: it is ours and running
+        $reuse = ($null -eq $alive) -and -not $removed
+        if (-not $reuse -and -not (Start-ClTranscript)) {
+            Write-Warning 'ClipLast: could not start the capture transcript, the clipboard command is disabled.'
+            return
+        }
     }
 
     # Tell us which errors actually get displayed (see Remove-ClErrorEcho). We clone the

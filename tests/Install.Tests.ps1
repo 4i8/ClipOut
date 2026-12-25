@@ -159,9 +159,9 @@ $null = Uninstall
 # --- 8. failures change nothing --------------------------------------------------------------------------
 $lone = Join-Path $box 'lone'; [void](New-Item -ItemType Directory $lone -Force)
 Copy-Item (Join-Path $root 'install.ps1') $lone
-$r = Run (Join-Path $lone 'install.ps1') @('-ModuleRoot', $mods, '-ProfilePath', $prof)
-It 'unresolved 4i8/ClipLast placeholder fails clearly, exit code 1, nothing installed' {
-    $r.Code -eq 1 -and $r.Out -match 'placeholder' -and -not (Test-Path $target) -and (Bytes $prof) -ceq $originalBytes
+$r = Run (Join-Path $lone 'install.ps1') @('-Repository', 'not a repository', '-ModuleRoot', $mods, '-ProfilePath', $prof)
+It 'a malformed -Repository fails clearly, exit code 1, nothing installed' {
+    $r.Code -eq 1 -and $r.Out -match 'not a GitHub repository' -and -not (Test-Path $target) -and (Bytes $prof) -ceq $originalBytes
 }
 $broken = Join-Path $box 'broken'; Copy-Item $root $broken -Recurse -Exclude '.git'
 Set-Content (Join-Path $broken 'src/ClipLast/Output.ps1') 'function Oops { '
@@ -199,9 +199,9 @@ else {
             $out -match 'is installed' -and $out -match 'STILL-ALIVE' -and (Session 'Get-ClipboardOutputCommand') -ceq 'copyout'
         }
         # plain `irm | iex`, failure case: must report and must NOT exit the caller's session
-        $out = (& $pwsh -NoProfile -NoLogo -Command "irm $base/install.ps1 | iex; 'STILL-ALIVE'" 2>&1 | Out-String)
-        It '`irm | iex` with the placeholder repository reports the problem and keeps the session open' {
-            $out -match 'placeholder' -and $out -match 'STILL-ALIVE'
+        $out = (& $pwsh -NoProfile -NoLogo -Command "`$env:CLIPLAST_REPOSITORY = 'not a repository'; irm $base/install.ps1 | iex; 'STILL-ALIVE'" 2>&1 | Out-String)
+        It 'a failing `irm | iex` reports the problem and keeps the session open' {
+            $out -match 'not a GitHub repository' -and $out -match 'STILL-ALIVE'
         }
         # the uninstaller fetched the same way (with sandbox paths; plain `| iex` would act on the real profile)
         $cmd = "& ([scriptblock]::Create((irm $base/uninstall.ps1))) -ModuleRoot '$mods' -ProfilePath '$prof'; 'STILL-ALIVE'"

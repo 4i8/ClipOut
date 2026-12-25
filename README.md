@@ -13,7 +13,7 @@ Copied!
 
 ClipLast is a PowerShell 7 module. It records what your session displays and, when you type `cl`, puts the output of the previous command on the clipboard. The command is not executed a second time, and you do not have to wrap it, pipe it or plan ahead.
 
-> **Status:** version 0.2.0. Every feature is covered by automated tests that run on Linux. Capture of native programs on **Windows** relies on two PowerShell-internal switches; the first reports from Windows are positive, but run the bundled self-test on your machine (see [Testing](#testing)).
+> **Status:** version 0.2.1. Every feature is covered by automated tests that run on Linux. Capture of native programs on **Windows** relies on two PowerShell-internal switches; the first reports from Windows are positive, but run the bundled self-test on your machine (see [Testing](#testing)).
 
 ## Contents
 

@@ -32,6 +32,9 @@ def tmux(*a):
 
 
 def start():
+    # a second session keeps the tmux server alive across the kill below; without it the
+    # server can be shutting down just as the new session is created, and the session is lost
+    tmux("new-session", "-d", "-s", SESSION + "-keep", "sleep 3600")
     tmux("kill-session", "-t", SESSION)
     tmux("new-session", "-d", "-s", SESSION, "-x", "120", "-y", "30",
          f"{PWSH} -NoLogo -NoProfile -NoExit -File {WORK}/profile.ps1")
@@ -308,6 +311,7 @@ for line, want in decide.items():
 check("Auto mode picks console-attached execution for interactive programs only", not bad, "\n".join(bad))
 
 run("exit", wait=False)
+tmux("kill-session", "-t", SESSION + "-keep")
 failed = [n for n, ok in results if not ok]
 print(f"\n{len(results) - len(failed)}/{len(results)} passed")
 sys.exit(1 if failed else 0)

@@ -175,7 +175,8 @@ It 'every PowerShell file parses' {
     }
     $true
 }
-It 'README one-liners use the same placeholder and paths as the installer' {
+It 'README one-liners point at the repository the installer downloads from' {
+    if ((Get-Content (Join-Path $root 'install.ps1') -Raw) -notmatch "else \{ '4i8/ClipLast' \}") { throw 'installer default repository differs' }
     $readme = Get-Content (Join-Path $root 'README.md') -Raw
     $readme.Contains('https://raw.githubusercontent.com/4i8/ClipLast/main/install.ps1') -and
     $readme.Contains('https://raw.githubusercontent.com/4i8/ClipLast/main/uninstall.ps1')

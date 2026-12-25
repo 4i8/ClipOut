@@ -107,8 +107,8 @@ $script:ClInstallOk = & {
         }
         else {
             if (-not $BaseUrl) {
-                if ($Repository -match 'USERNAME|REPOSITORY') {
-                    return (Fail 'the download location still contains the 4i8/ClipLast placeholder. Pass -Repository owner/name, or -Source <checkout folder>.')
+                if ($Repository -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$') {
+                    return (Fail "'$Repository' is not a GitHub repository in the form owner/name.")
                 }
                 $BaseUrl = "https://raw.githubusercontent.com/$Repository/$Branch"
             }

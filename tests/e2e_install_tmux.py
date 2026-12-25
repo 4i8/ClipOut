@@ -42,13 +42,22 @@ def tmux(*a):
     return subprocess.run(["tmux", *a], capture_output=True, text=True, env=ENV).stdout
 
 
-def new_window():
+def new_window(_retry=True):
     """A brand-new PowerShell window: normal start-up, profile and all."""
+    # a second session keeps the tmux server alive across the kill below; without it the
+    # server can be shutting down just as the new session is created, and the session is lost
+    tmux("new-session", "-d", "-s", SESSION + "-keep", "sleep 3600")
     tmux("kill-session", "-t", SESSION)
     envs = " ".join(f"{k}='{v}'" for k, v in ENV.items() if k in
                     ("HOME", "NO_PROXY", "no_proxy", "POWERSHELL_TELEMETRY_OPTOUT", "CLIPLAST_BASE_URL", "CLIPLAST_DATA_DIR"))
     tmux("new-session", "-d", "-s", SESSION, "-x", "140", "-y", "40", f"env {envs} {PWSH} -NoLogo")
-    time.sleep(4)
+    end = time.time() + 30          # wait for the first prompt instead of guessing a delay
+    while time.time() < end and "PS>" not in screen():
+        time.sleep(0.3)
+    if "PS>" not in screen() and _retry:
+        new_window(_retry=False)    # tmux occasionally loses a session created right after a kill
+        return
+    time.sleep(1)
 
 
 def screen():
@@ -65,7 +74,7 @@ def run(line, timeout=40):
         if lines and lines[-1].rstrip() == "PS>":
             return
         time.sleep(0.2)
-    raise RuntimeError("prompt did not come back:\n" + screen()[-800:])
+    raise RuntimeError("prompt did not come back (line: " + line + ")\n[" + screen()[-1500:] + "]\nsessions: " + tmux("ls"))
 
 
 def tail(n=8):
@@ -125,8 +134,15 @@ try:
     run(f"irm {BASE}/install.ps1 | iex")
     check("second install reports an update and leaves the profile alone",
           "Module updated" in tail(10) and "Profile already loads ClipLast" in tail(10) and profile() == before, tail(10))
+    check("updating in the window that is being recorded raises no error",
+          "Remove-Item" not in screen() and "being used by another process" not in screen(), tail(14))
     run("/bin/echo after-update")
     check("still works after updating in place", copy() == "after-update", tail())
+    run("$f = [Reflection.BindingFlags]'Instance, NonPublic, Public'; $d = [System.Management.Automation.Host.PSHostUserInterface].GetProperty('TranscriptionData', $f).GetValue($Host.UI); @($d.GetType().GetProperty('Transcripts', $f).GetValue($d)).Count")
+    check("update re-uses the running recording instead of starting a second one", tail(2).split("\n")[0].strip() == "1", tail(3))
+    run("Import-Module ClipLast -Force")
+    run("/bin/echo forced")
+    check("Import-Module -Force in a live window keeps working", copy() == "forced", tail())
 
     # 4. command customization, persisted
     run("Set-ClipboardOutputCommand -Name copyout")
@@ -168,6 +184,7 @@ try:
 finally:
     server.terminate()
     tmux("kill-session", "-t", SESSION)
+    tmux("kill-session", "-t", SESSION + "-keep")
     shutil.rmtree(HOME, ignore_errors=True)
 
 failed = [n for n, ok in results if not ok]

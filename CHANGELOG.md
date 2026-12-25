@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-25
+
+### Fixed
+- Updating (or `Import-Module ClipLast -Force`) in a window where ClipLast was already running printed a `Remove-Item ... being used by another process` error on Windows and started a second recording on the same file. The running recording is now re-used.
+- The installer rejected nothing but the old placeholder; it now validates `-Repository` as `owner/name`.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

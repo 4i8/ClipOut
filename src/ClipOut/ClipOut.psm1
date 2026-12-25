@@ -7,6 +7,7 @@
 #   Capture.ps1   line hook, prompt hook, and the transcript engine (fallback)
 #   Output.ps1    turning a slice of the transcript into clean text
 #   Commands.ps1  the public commands
+#   Setup.ps1     the questions of `cot config` and of the installer
 
 Set-StrictMode -Version 3.0
 
@@ -40,6 +41,7 @@ $global:__ClErrorSink = $null
 . (Join-Path $PSScriptRoot 'Capture.ps1')
 . (Join-Path $PSScriptRoot 'Output.ps1')
 . (Join-Path $PSScriptRoot 'Commands.ps1')
+. (Join-Path $PSScriptRoot 'Setup.ps1')
 
 $script:Config = Read-ClConfig
 

@@ -336,6 +336,31 @@ try:
     check("coming from ClipLast: Alt+C works", press("M-c") == "moved", tail())
     run("$ClipOut.HistoryLimit")
     check("coming from ClipLast: the history limit came along", tail(2).split("\n")[0].strip() == "55", tail(3))
+
+    # 9. installed the way the PowerShell Gallery does it: files and one profile line, no questions
+    run(f"irm {BASE}/uninstall.ps1 | iex")
+    import shutil
+    shutil.copytree(os.path.join(ROOT, "src", "ClipOut"), os.path.join(HOME, ".local/share/powershell/Modules/ClipOut"))
+    open(PROFILE, "w").write("Import-Module ClipOut\n" + USER_PROFILE)
+    new_window()
+    check("Gallery-style install: the first window says how to use it and where the settings are",
+          "ClipOut is on: run a command, then type cot (or press Alt+C). To choose the name and the shortcuts: cot config" in screen().replace("\n", " "), screen()[-500:])
+    run("/bin/echo gallery")
+    check("Gallery-style install: cot and Alt+C work with the defaults", copy() == "gallery" and press("M-c") == "gallery", tail())
+    start("cot config")
+    check("cot config asks the same questions", wait_for("Enter to accept") and "? Command name  cot  Enter to accept" in tail(2), tail(4))
+    key("BSpace"); key("BSpace"); key("BSpace"); type_text("cpo"); key("Enter")
+    wait_for("No shortcuts"); key("Down"); key("Enter"); wait_for("press the keys")
+    key("M-k"); time.sleep(0.4); key("M-l")
+    wait_prompt()
+    out = tail(8)
+    check("cot config: the answers are ticked off", "\u2714 Command name  cpo" in out and "\u2714 Copy the last output  Alt+K" in out and "\u2714 Copy everything  Alt+L" in out, out)
+    run("/bin/echo configured")
+    check("cot config: new name and keys work at once, and config itself is never 'the last command'", copy("cpo") == "configured" and press("M-k") == "configured", tail())
+    new_window()
+    check("the hint is shown once only", "ClipOut is on" not in screen(), screen()[-300:])
+    run("/bin/echo later")
+    check("cot config: remembered in a new window", copy("cpo") == "later" and press("M-K") == "later", tail())
 finally:
     server.terminate()
     tmux("kill-session", "-t", SESSION)

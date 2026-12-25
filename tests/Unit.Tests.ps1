@@ -27,7 +27,7 @@ $m = Get-Module ClipOut
 
 It 'module loads in a non-interactive session without activating' { -not (Get-ClState).Active }
 It 'manifest exports exactly the public commands' {
-    Eq ((Get-Command -Module ClipOut).Name | Sort-Object | Join-String -Separator ',') 'Clear-ClipboardOutputHistory,Copy-LastOutput,Get-ClipboardOutputCommand,Get-ClipOutKey,Get-ClState,live,Set-ClEngine,Set-ClipboardOutputCommand,Set-ClipOutKey,Set-ClMode'
+    Eq ((Get-Command -Module ClipOut).Name | Sort-Object | Join-String -Separator ',') 'Clear-ClipboardOutputHistory,Copy-LastOutput,Get-ClipboardOutputCommand,Get-ClipOutKey,Get-ClState,Invoke-ClipOutSetup,live,Set-ClEngine,Set-ClipboardOutputCommand,Set-ClipOutKey,Set-ClMode'
 }
 It 'default command is cot and is an alias for Copy-LastOutput' {
     (Eq (Get-ClipboardOutputCommand) 'cot') -and (Eq (Get-Alias cot).Definition 'Copy-LastOutput') -and -not (Get-Alias cl -ErrorAction Ignore)

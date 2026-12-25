@@ -1,5 +1,7 @@
 # ClipOut
-
+<p align="center">
+  <img src="docs/demo.gif" alt="ClipOut demo" width="800">
+</p>
 **Copy the output of the command you just ran. No re-running, no piping, no mouse.**
 
 ```text
@@ -13,7 +15,7 @@ Copied!
 
 ClipOut is a PowerShell 7 module. It runs your shell inside a recorded terminal and gives you one command, `Copy-LastOutput`, that puts the output of the previous command on the clipboard. `cot` is its default alias; you can pick another. The command is not executed a second time, and you do not have to wrap it, pipe it or plan ahead.
 
-> **Status:** version 0.5.0. Every feature is covered by automated tests that run on Linux with PowerShell 7.4, 7.6 and 7.7. On Windows, one user has confirmed basic use of both engines with version 0.3.1; the keyboard shortcuts and the installer's questions are new in 0.5.0 and **have not been run on Windows yet**. Please run the bundled self-test on Windows (see [Testing](#testing)) and report what you see. If the recorder misbehaves, [switch engines](#engines) with one command.
+> **Status:** version 0.5.1. Every feature is covered by automated tests that run on Linux with PowerShell 7.4, 7.6 and 7.7. On Windows it has little mileage so far: one user has confirmed basic use, including the keyboard shortcuts and the installer's questions. Please run the bundled self-test on Windows (see [Testing](#testing)) and report what you see. If the recorder misbehaves, [switch engines](#engines) with one command.
 
 ClipOut was called **ClipLast** up to version 0.3.1. Installing ClipOut with the installer script replaces it and keeps your settings; see [Coming from ClipLast](#coming-from-cliplast).
 
@@ -64,7 +66,7 @@ Tested combinations:
 |---|---|---|---|
 | 7.4.22 | 2.3.6 | full automated suite | not yet run |
 | 7.6.11 | 2.4.5 | full automated suite | not yet run |
-| 7.7.1 | 2.4.5 | full automated suite | 0.3.1: basic use of both engines confirmed by a user. 0.5.0 shortcuts and installer questions: not yet run |
+| 7.7.1 | 2.4.5 | full automated suite | 0.3.1: basic use of both engines confirmed by a user. 0.5 shortcuts and questions: basic use confirmed by a user |
 
 ## Installation
 
@@ -79,6 +81,8 @@ Then add this as the **first line** of your profile (`notepad $PROFILE`) and ope
 ```powershell
 Import-Module ClipOut
 ```
+
+A Gallery install asks nothing: the command is `cot` and the shortcuts are `Alt+C` and `Alt+O`. To choose your own, run **`cot config`** in the new window.
 
 It has to come first because the shell is re-hosted inside the terminal recorder at that line (see [How it works](#how-it-works)); anything above it would run twice. `using` statements and `#requires` may stay above it. Naming the repository avoids a harmless `Not Found` message from other registered repositories that are searched first.
 
@@ -261,6 +265,7 @@ Nothing special is needed. Editors, REPLs, `ssh`, AI assistants and other intera
 | `cot -Raw` | Keep leading and trailing blank lines. |
 | `cot -PassThru` | Also return the copied text (`$text = cot -PassThru`). |
 | `Set-ClipboardOutputCommand -Name <name> [-Force]` | Rename the clipboard command, now and for future sessions. |
+| `cot config` (`Invoke-ClipOutSetup`) | Ask for the command name and the keyboard shortcuts, as the installer does. |
 | `Get-ClipboardOutputCommand` | Show the current name. |
 | `Set-ClipOutKey -Last <key> -All <key>`, `-Disable`, `-Enable`, `-Default` | Change, switch off or reset the [keyboard shortcuts](#keyboard-shortcuts). |
 | `Get-ClipOutKey` | Show the shortcuts and whether each is bound in this session. |
@@ -279,6 +284,14 @@ Messages:
 | `Could not write to the clipboard: ...` (red) | `Set-Clipboard` failed; the reason follows. |
 
 ## Configuration
+
+### The quick way
+
+```powershell
+cot config
+```
+
+asks two questions and saves the answers: the command name (filled in; edit it or press Enter) and the keyboard shortcuts (the defaults, keys of your own that you press, or none). Everything below does the same from the command line.
 
 ### Choose the command name
 

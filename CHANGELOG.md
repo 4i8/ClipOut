@@ -3,6 +3,12 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-26
+
+### Added
+- `cot config` (also `Invoke-ClipOutSetup`): the installer's two questions about the command name and the keyboard shortcuts, available in any session. An install from the PowerShell Gallery cannot ask questions, so this is how its users choose.
+- After an install that asked nothing, the first window says once how to use ClipOut and names `cot config`.
+
 ## [0.5.0] - 2026-12-25
 
 The project is now called **ClipOut** (it was ClipLast). Versions up to 0.3.1 were published under the old name, and their command was `cl`; the entries below use the new project name.

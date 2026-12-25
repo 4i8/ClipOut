@@ -21,16 +21,20 @@ function Copy-LastOutput {
         cot
     .EXAMPLE
         cot all
+    .EXAMPLE
+        cot config
+        Asks for the command name and the keyboard shortcuts (the same as Invoke-ClipOutSetup).
     #>
     [CmdletBinding()]
     param(
         [Parameter(Position = 0)]
-        [ValidateSet('last', 'all')]
+        [ValidateSet('last', 'all', 'config')]
         [string]$Scope = 'last',
         [switch]$Raw,
         [switch]$NoCommand,
         [switch]$PassThru
     )
+    if ($Scope -eq 'config') { Invoke-ClipOutSetup; return }
 
     $exit = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore
     try {

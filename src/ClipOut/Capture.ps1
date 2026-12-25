@@ -380,6 +380,7 @@ function Initialize-ClipOut {
             Install-ClPrompt
             $script:Cl.Active = $true
             Register-ClKeys
+            Show-ClWelcome
             return
         }
     }
@@ -430,6 +431,20 @@ function Initialize-ClipOut {
     Set-ClNativeCapture ($global:ClipOut.Mode -ne 'Tty')
     $script:Cl.Active = $true
     Register-ClKeys
+    Show-ClWelcome
+}
+
+function Show-ClWelcome {
+    # Once, in the first window after an install that asked nothing (the PowerShell
+    # Gallery): say how to use it and where the settings are. Writing the settings file
+    # is what makes it "once".
+    try {
+        if (Test-Path -LiteralPath (Join-Path (Get-ClConfigDir) 'config.json')) { return }
+        if (-not (Test-ClStartup)) { return }
+        Save-ClConfig $script:Config
+        $name = $script:Cl.CommandName
+        Write-Host "ClipOut is on: run a command, then type $name (or press $(Format-ClKey $script:Config.Keys.Last)). To choose the name and the shortcuts: $name config" -ForegroundColor DarkGray
+    } catch { }
 }
 
 function Install-ClReadLineHook {

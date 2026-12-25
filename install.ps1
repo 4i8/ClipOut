@@ -66,7 +66,7 @@ param(
 $script:ClInstallOk = & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $moduleFiles = @('ClipOut.psd1', 'ClipOut.psm1', 'Config.ps1', 'Pty.ps1', 'Capture.ps1', 'Output.ps1', 'Commands.ps1', 'ClipOut.Native.cs')
+    $moduleFiles = @('ClipOut.psd1', 'ClipOut.psm1', 'Config.ps1', 'Pty.ps1', 'Capture.ps1', 'Output.ps1', 'Commands.ps1', 'Setup.ps1', 'ClipOut.Native.cs')
     $beginMark = '# >>> ClipOut >>>'
     $endMark = '# <<< ClipOut <<<'
 
@@ -295,9 +295,6 @@ $script:ClInstallOk = & {
 
     # --- the two questions (first install in a terminal, or -Configure) ----------------
     $module = Get-Module ClipOut
-    $esc = [char]27
-    function Put([string]$Text) { $Host.UI.Write($Text) }      # not [Console]::Out: a legacy console code page would turn the symbols into '?'
-    function Tint([string]$Text, [string]$Code) { "$esc[${Code}m$Text$esc[0m" }
     function Show-Key([string]$Chord) {
         # 'Alt+c' -> 'Alt+C' (letters are shown in upper case; either case works)
         $parts = @($Chord -split '\+'); $last = $parts[-1]
@@ -314,90 +311,6 @@ $script:ClInstallOk = & {
         Say "  Shortcuts: $(Show-Key $last.Key) copies the last output, $(Show-Key $all.Key) copies everything."
         if (-not (Get-ClState).Active) { return }
         foreach ($r in $last, $all) { if (-not $r.Active -and $r.Note) { Write-Host "    $($r.Note). Pick another with Set-ClipOutKey." -ForegroundColor Yellow } }
-    }
-    $fancy = -not $IsWindows -or $env:WT_SESSION -or $env:TERM_PROGRAM
-    $glyph = if ($fancy) { @{ Ok = [string][char]0x2714; Ptr = [string][char]0x276F } } else { @{ Ok = '+'; Ptr = '>' } }
-    $ask = Tint '?' '1;36'
-
-    function Read-Answer([string]$Label, [string]$Default, [scriptblock]$Check) {
-        # one line of text, already filled in; Enter accepts it
-        $buf = $Default; $note = ''
-        while ($true) {
-            $hint = if ($buf -ceq $Default) { '  Enter to accept, or edit it' } else { '' }
-            Put "`r$esc[2K  $ask $(Tint $Label 1)  $(Tint $buf 36)$(Tint $hint 90)"
-            Put "`n`r$esc[2K$(if ($note) { '    ' + (Tint $note 33) })$esc[1A`r$esc[$(8 + $Label.Length + $buf.Length - 1)C"
-            $k = [Console]::ReadKey($true)
-            if ($k.Key -eq 'Enter') {
-                $value = if ($buf.Trim()) { $buf.Trim() } else { $Default }
-                $note = "$(& $Check $value)"
-                if (-not $note) { Put "`r$esc[J  $(Tint $glyph.Ok 32) $(Tint $Label 1)  $(Tint $value 36)`n"; return $value }
-                $buf = $value
-            }
-            elseif ($k.Key -eq 'Backspace') { if ($buf.Length) { $buf = $buf.Substring(0, $buf.Length - 1) }; $note = '' }
-            elseif ($k.Key -eq 'Escape') { $buf = $Default; $note = '' }
-            elseif (-not [char]::IsControl($k.KeyChar) -and $k.KeyChar -ne ' ' -and $buf.Length -lt 32) { $buf += $k.KeyChar; $note = '' }
-        }
-    }
-    function Read-Choice([string]$Label, [object[]]$Options) {
-        # a list; arrows (or j/k, or the number) move, Enter chooses
-        $index = 0; $n = $Options.Count
-        Put "$esc[?25l"
-        try {
-            Put "  $ask $(Tint $Label 1)  $(Tint 'arrows to move, Enter to choose' 90)`n"
-            $first = $true
-            while ($true) {
-                if (-not $first) { Put "$esc[${n}A" }
-                $first = $false
-                $room = [Math]::Max(20, $(try { [Console]::WindowWidth } catch { 80 }) - 6)
-                for ($i = 0; $i -lt $n; $i++) {
-                    $text = "$($Options[$i].Text)"; $hint = "$($Options[$i].Hint)"
-                    if ($text.Length -gt $room) { $text = $text.Substring(0, $room) }
-                    if ($text.Length + 2 + $hint.Length -gt $room) { $hint = '' }
-                    $line = if ($i -eq $index) { "  $(Tint $glyph.Ptr 36) $(Tint $text '1;36')" } else { "    $text" }
-                    if ($hint) { $line += "  $(Tint $hint 90)" }
-                    Put "`r$esc[2K$line`n"
-                }
-                $k = [Console]::ReadKey($true)
-                if ($k.Key -eq 'Enter') { break }
-                elseif ($k.Key -in 'UpArrow', 'K') { $index = ($index + $n - 1) % $n }
-                elseif ($k.Key -in 'DownArrow', 'J', 'Tab') { $index = ($index + 1) % $n }
-                elseif ($k.KeyChar -match '^[1-9]$' -and [int]"$($k.KeyChar)" -le $n) { $index = [int]"$($k.KeyChar)" - 1 }
-            }
-            Put "$esc[$($n + 1)A`r$esc[J  $(Tint $glyph.Ok 32) $(Tint $Label 1)  $(Tint $Options[$index].Short 36)`n"
-        }
-        finally { Put "$esc[?25h" }
-        $index
-    }
-    function Read-Chord([string]$Label, [string]$Default, [string]$Taken, [hashtable]$Bound) {
-        # the user presses the keys they want; Enter keeps the suggestion
-        $note = ''
-        Put "$esc[?25l"
-        try {
-            while ($true) {
-                Put "`r$esc[2K  $ask $(Tint $Label 1)  $(Tint "press the keys, or Enter for $(Show-Key $Default)" 90)"
-                Put "`n`r$esc[2K$(if ($note) { '    ' + (Tint $note 33) })$esc[1A`r"
-                $k = [Console]::ReadKey($true)
-                $chord = $null
-                if ($k.Key -eq 'Enter' -and -not $k.Modifiers) { $chord = $Default }
-                else {
-                    $keyName = "$($k.Key)"
-                    $part = if ($keyName -match '^[A-Z]$') { $keyName.ToLowerInvariant() } elseif ($keyName -match '^D([0-9])$') { $Matches[1] } elseif ($keyName -match '^F([1-9]|1[0-9]|2[0-4])$') { $keyName } else { $null }
-                    $mods = @()
-                    if ($k.Modifiers -band [ConsoleModifiers]::Control) { $mods += 'Ctrl' }
-                    if ($k.Modifiers -band [ConsoleModifiers]::Alt) { $mods += 'Alt' }
-                    if ($k.Modifiers -band [ConsoleModifiers]::Shift) { $mods += 'Shift' }
-                    if ($part -and ($part -like 'F*' -or $mods -contains 'Ctrl' -or $mods -contains 'Alt')) {
-                        $chord = & $module { ConvertTo-ClChord $args[0] } ((@($mods) + $part) -join '+')
-                    }
-                    if (-not $chord) { $note = 'Hold Ctrl or Alt and press a letter or a digit, or press a function key.'; continue }
-                }
-                if ($chord -ceq $Taken) { $note = "$(Show-Key $chord) is the other shortcut. Press different keys."; continue }
-                if ($Bound.ContainsKey($chord) -and $Bound[$chord] -notlike 'ClipOut*') { $note = "$(Show-Key $chord) already runs $($Bound[$chord]) in PowerShell. Press different keys."; continue }
-                Put "`r$esc[J  $(Tint $glyph.Ok 32) $(Tint $Label 1)  $(Tint (Show-Key $chord) 36)`n"
-                return $chord
-            }
-        }
-        finally { Put "$esc[?25h" }
     }
 
     $terminal = $false
@@ -418,44 +331,7 @@ $script:ClInstallOk = & {
     }
     catch { Write-Host "  The shortcuts were left as they are: $($_.Exception.Message)" -ForegroundColor Yellow }
     if ($wizard -and (-not $CommandName -or -not $Shortcuts)) {
-        try {
-            Write-Host ''
-            if (-not $CommandName) {
-                $current = try { Get-ClipboardOutputCommand } catch { 'cot' }
-                $picked = Read-Answer 'Command name' $current {
-                    param($value)
-                    & $module {
-                        param($v)
-                        $problem = Test-ClCommandName $v
-                        if ($problem) { return $problem }
-                        if ((Get-Command -Module ClipOut -ErrorAction Ignore).Name -contains $v) { return "'$v' is one of ClipOut's own commands." }
-                        $conflicts = @(Get-ClCommandConflict $v)
-                        if ($conflicts) { return "'$v' already exists here ($($conflicts[0])). Pick another name." }
-                    } $value
-                }
-                if ($picked -cne $current) { Set-ClipboardOutputCommand -Name $picked 6>$null | Out-Null }
-            }
-            if (-not $Shortcuts) {
-                $defaults = & $module { $script:ClKeyDefaults }
-                $choice = Read-Choice 'Keyboard shortcuts' @(
-                    @{ Text = "Use $(Show-Key $defaults.Last) and $(Show-Key $defaults.All)"; Hint = 'last output / everything'; Short = "$(Show-Key $defaults.Last) copies the last output, $(Show-Key $defaults.All) copies everything" }
-                    @{ Text = 'Choose my own keys'; Hint = ''; Short = 'my own keys' }
-                    @{ Text = 'No shortcuts'; Hint = 'only the command'; Short = 'none' }
-                )
-                if ($choice -eq 0) { Set-ClipOutKey -Default | Out-Null }
-                elseif ($choice -eq 2) { Set-ClipOutKey -Disable | Out-Null }
-                else {
-                    $bound = [hashtable]::new([StringComparer]::Ordinal)
-                    try { foreach ($h in Get-PSReadLineKeyHandler -Bound) { $bound[$h.Key] = $h.Function } } catch { }
-                    $keyLast = Read-Chord 'Copy the last output' $defaults.Last '' $bound
-                    $suggest = if ($keyLast -cne $defaults.All) { $defaults.All } else { $defaults.Last }
-                    $keyAll = Read-Chord 'Copy everything' $suggest $keyLast $bound
-                    Set-ClipOutKey -Last $keyLast -All $keyAll | Out-Null
-                }
-            }
-            Write-Host ''
-        }
-        catch { Write-Host "`n  That answer could not be saved: $($_.Exception.Message)" -ForegroundColor Yellow }
+        Invoke-ClipOutSetup -SkipName:([bool]$CommandName) -SkipShortcuts:([bool]$Shortcuts) -Quiet
     }
     $name = try { Get-ClipboardOutputCommand } catch { 'cot' }
 
@@ -473,7 +349,7 @@ $script:ClInstallOk = & {
     if ($ready -and $engine -ne 'Pty') { Say '  New windows run inside the terminal recorder; this window uses the transcript engine until you close it.' }
     Say "  Everything so far: $name all"
     if ($module) { Show-Shortcuts }
-    Say '  Change the name or the keys later: Set-ClipboardOutputCommand, Set-ClipOutKey'
+    Say "  Change the name or the keys later: $name config"
     return $true
 }
 

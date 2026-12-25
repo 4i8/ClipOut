@@ -58,8 +58,8 @@ $script:ClUninstallOk = & {
             $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
             $text = [IO.File]::ReadAllText($ProfilePath)
             $b = [regex]::Escape($beginMark); $e = [regex]::Escape($endMark)
-            # the block, plus the blank line the installer put in front of it
-            $new = [regex]::Replace($text, "(\r?\n)?[ \t]*$b[\s\S]*?$e[ \t]*(\r?\n|$)", '')
+            # the block and its own line break; everything around it stays as it is
+            $new = [regex]::Replace($text, "[ \t]*$b[\s\S]*?$e[ \t]*(\r?\n|$)", '')
             # a bare line from the manual instructions
             $new = [regex]::Replace($new, "(?m)^[ \t]*Import-Module[ \t]+ClipLast[ \t]*(#[^\r\n]*)?(\r?\n|$)", '')
             if ($new -ne $text) {

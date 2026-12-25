@@ -155,10 +155,26 @@ function Clear-ClipboardOutputHistory {
     Write-Host 'History cleared.' -ForegroundColor Green
 }
 
+function Set-ClEngine {
+    <#
+    .SYNOPSIS
+        Chooses how output is recorded: Auto (default), Pty or Transcript. Applies to new windows.
+    .DESCRIPTION
+        Auto and Pty run each new shell inside a recorded pseudo-terminal, so every program
+        keeps a real terminal. Transcript uses PowerShell's transcript instead and runs
+        native programs through PowerShell; use it if the recorder misbehaves in your terminal.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory, Position = 0)][ValidateSet('Auto', 'Pty', 'Transcript')][string]$Engine)
+    $script:Config.Engine = $Engine
+    Save-ClConfig $script:Config
+    Write-Host "Engine: $Engine (new PowerShell windows; this one stays on $($script:Cl.Engine))" -ForegroundColor Green
+}
+
 function Set-ClMode {
     <#
     .SYNOPSIS
-        Auto (default) | Redirect | Tty. Takes effect from the next command, for this session.
+        Transcript engine only: Auto (default) | Redirect | Tty. Takes effect from the next command, for this session.
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory, Position = 0)][ValidateSet('Auto', 'Redirect', 'Tty')][string]$Mode)
@@ -186,6 +202,8 @@ function Get-ClState {
         Active       = $script:Cl.Active
         Version      = "$($ExecutionContext.SessionState.Module.Version)"
         Command      = $script:Cl.CommandName
+        Engine       = $script:Cl.Engine
+        Markers      = $script:Cl.Markers
         Mode         = $global:ClipLast.Mode
         HistoryCount = $script:Cl.History.Count
         HistoryLimit = Get-ClHistoryLimit

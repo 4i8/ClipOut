@@ -27,7 +27,7 @@ $m = Get-Module ClipLast
 
 It 'module loads in a non-interactive session without activating' { -not (Get-ClState).Active }
 It 'manifest exports exactly the public commands' {
-    Eq ((Get-Command -Module ClipLast).Name | Sort-Object | Join-String -Separator ',') 'Clear-ClipboardOutputHistory,Copy-LastOutput,Get-ClipboardOutputCommand,Get-ClState,live,Set-ClipboardOutputCommand,Set-ClMode'
+    Eq ((Get-Command -Module ClipLast).Name | Sort-Object | Join-String -Separator ',') 'Clear-ClipboardOutputHistory,Copy-LastOutput,Get-ClipboardOutputCommand,Get-ClState,live,Set-ClEngine,Set-ClipboardOutputCommand,Set-ClMode'
 }
 It 'default command is cl and is an alias for Copy-LastOutput' {
     (Eq (Get-ClipboardOutputCommand) 'cl') -and (Eq (Get-Alias cl).Definition 'Copy-LastOutput')
@@ -43,6 +43,9 @@ $expect = [ordered]@{
     'git log --oneline' = $false; 'ssh host' = $true; 'npm list' = $false; 'npm init' = $true
     'live npm install' = $true; 'docker run -it ubuntu' = $true; 'docker ps' = $false
     'Get-Process' = $false; 'ipconfig' = $false; 'git diff | less' = $true; 'winget upgrade' = $true
+    'claude' = $true; 'claude "fix the bug"' = $true; 'claude -p "summarize"' = $false; 'claude --version' = $false
+    'claude --continue' = $true; 'codex' = $true; 'codex exec "do it"' = $false; 'gemini' = $true; 'gemini -p hi' = $false
+    'aider' = $true; 'claudette' = $false
     'C:\tools\vim.exe x' = $true; '& "nvim" x' = $true; 'if ($true) { ssh host }' = $true
 }
 foreach ($line in $expect.Keys) {
@@ -82,6 +85,61 @@ It 'TerminatingError bookkeeping lines are removed' {
         Remove-ClErrorEcho $lines @()
         ($lines -join '|') -ceq 'Exception: boom'
     }
+}
+
+# --- terminal renderer (turns the recorded terminal stream into text) ---------------------
+It 'native helper compiles and loads' { & $m { Import-ClNative }; [bool]('ClipLast.VtRenderer' -as [type]) }
+function Render($s, $cols = 20, $rows = 5, $start = 2) { ([ClipLast.VtRenderer]::Render([Text.Encoding]::UTF8.GetBytes($s), $cols, $rows, $start)) -join '|' }
+$e = [char]27
+$t=[ordered]@{
+ 'plain'            = @((Render "a`r`nb`r`n"), 'a|b')
+ 'sgr'              = @((Render "$e[31mred$e[0m x`r`n"), 'red x')
+ 'cr overwrite'     = @((Render "10%`r50%`r100%`r`ndone`r`n"), '100%|done')
+ 'erase line'       = @((Render "loading...`r$e[Kok`r`n"), 'ok')
+ 'wrap join'        = @((Render ("x"*45 + "`r`n" + "y`r`n")), (("x"*45)+'|y'))
+ 'wrap with spaces' = @((Render ("ab " * 10 + "`r`nz")), ((("ab " * 10).TrimEnd())+'|z'))
+ 'exact width'      = @((Render ("x"*20 + "`r`nnext`r`n")), (("x"*20)+'|next'))
+ 'cursor up'        = @((Render "l1`r`nl2`r`n$e[2A$e[Knew1`r`n$e[Knew2`r`n"), 'new1|new2')
+ 'scroll many'      = @((Render ((1..12 | % { "n$_" }) -join "`r`n")), ((1..12 | % { "n$_" }) -join '|'))
+ 'abs after scroll' = @((Render (((1..8 | % { "n$_" }) -join "`r`n") + "$e[5;1Hbot$e[K")), 'n1|n2|n3|n4|n5|n6|n7|bot')
+ 'clear screen'     = @((Render "junk`r`n$e[H$e[2Jfresh`r`n"), 'fresh')
+ 'alt screen'       = @((Render "before`r`n$e[?1049h$e[2JVIM UI$e[5;5Hstuff$e[?1049lafter`r`n"), 'before|after')
+ 'osc + title'      = @((Render "$e]0;title$([char]7)$e]7717;S;1;2$e\text`r`n"), 'text')
+ 'wide'             = @((Render "日本語x`r`n"), '日本語x')
+ 'wide wrap'        = @((Render ("日"*12 + "`r`n") 20), ("日"*12))
+ 'arabic+combining' = @((Render "مرحبا é`r`n"), 'مرحبا é')
+ 'backspace'        = @((Render "abc`b`bX`r`n"), 'aXc')
+ 'tab'              = @((Render "a`tb`r`n"), 'a       b')
+ 'blank inside'     = @((Render "a`r`n`r`nb"), 'a||b')
+ 'rows above start untouched' = @((Render "$e[1;1Habove$e[3;1Hmine" 20 5 2), 'mine')
+ 'emoji'            = @((Render "ok 👍 done`r`n"), 'ok 👍 done')
+}
+foreach ($k in $t.Keys) { It "renderer: $k" { Eq $t[$k][0] $t[$k][1] } }
+It 'renderer: 100,000 coloured lines in reasonable time' {
+    $big = [Text.Encoding]::UTF8.GetBytes(((1..100000 | ForEach-Object { "line $_ $e[32mgreen$e[0m" }) -join "`r`n"))
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $out = [ClipLast.VtRenderer]::Render($big, 120, 30, 5)
+    $out.Count -eq 100000 -and $out[99999] -ceq 'line 100000 green' -and $sw.ElapsedMilliseconds -lt 15000
+}
+It 'renderer: empty and degenerate input' {
+    ([ClipLast.VtRenderer]::Render([byte[]]::new(0), 80, 24, 0)).Count -eq 0 -and
+    ([ClipLast.VtRenderer]::Render([Text.Encoding]::UTF8.GetBytes("$e[31"), 0, 0, -5)).Count -eq 0
+}
+
+# --- engine selection --------------------------------------------------------------------
+It 'engine defaults to Auto; environment variable overrides the settings file' {
+    $a = & $m { Get-ClEnginePreference }
+    $env:CLIPLAST_ENGINE = 'transcript'; $b = & $m { Get-ClEnginePreference }
+    $env:CLIPLAST_ENGINE = 'nonsense';   $c = & $m { Get-ClEnginePreference }
+    Remove-Item Env:\CLIPLAST_ENGINE
+    Eq "$a|$b|$c" 'Auto|Transcript|Auto'
+}
+It 'a script that imports the module mid-session never re-hosts the shell' { -not (& $m { Test-ClStartup }) }
+It 'an inherited CLIPLAST_PTY that is not our terminal is not trusted' {
+    $log = Join-Path ([IO.Path]::GetTempPath()) "cl-fake-$PID.log"; Set-Content $log ''
+    $out = & $pwsh -NoProfile -Command "`$env:CLIPLAST_PTY = '$log'; Import-Module '$root/src/ClipLast/ClipLast.psd1'; & (Get-Module ClipLast) { Initialize-ClPty }" 2>&1
+    Remove-Item $log -Force
+    Eq ($out | Select-Object -Last 1) 'False'
 }
 
 # --- command name ------------------------------------------------------------------------
@@ -141,6 +199,13 @@ It 'an invalid saved name or limit is ignored' {
 It 'settings preset before the import are honoured' {
     $out = & $pwsh -NoProfile -Command "`$ClipLast = @{ Utf8 = `$false; Mode = 'Tty' }; Import-Module '$root/src/ClipLast/ClipLast.psd1'; `"`$(`$ClipLast.Utf8)|`$(`$ClipLast.Mode)|`$(`$ClipLast.TtyCommands.Count -gt 10)`""
     Eq ($out | Select-Object -Last 1) 'False|Tty|True'
+}
+It 'Set-ClEngine persists and is read back by a new session' {
+    Set-ClEngine Transcript 6>$null
+    $saved = (Get-Content (Join-Path $env:CLIPLAST_CONFIG_DIR 'config.json') -Raw | ConvertFrom-Json).Engine
+    $read = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipLast/ClipLast.psd1'; & (Get-Module ClipLast) { Get-ClEnginePreference }"
+    Set-ClEngine Auto 6>$null
+    Eq "$saved|$($read | Select-Object -Last 1)" 'Transcript|Transcript'
 }
 It 'HistoryLimit is read from config.json' {
     Set-Content (Join-Path $env:CLIPLAST_CONFIG_DIR 'config.json') '{ "CommandName": "cl", "HistoryLimit": 7 }'

@@ -56,5 +56,6 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq tmux
-          python3 tests/e2e_tmux.py "$PWSH_UNDER_TEST"
+          python3 tests/e2e_tmux.py "$PWSH_UNDER_TEST" pty
+          python3 tests/e2e_tmux.py "$PWSH_UNDER_TEST" transcript
           python3 tests/e2e_install_tmux.py "$PWSH_UNDER_TEST"

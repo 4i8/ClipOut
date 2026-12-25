@@ -79,6 +79,11 @@ function Remove-ClErrorEcho($Lines, $Errors) {
 }
 
 function Get-ClEntryText([hashtable]$Entry, [switch]$Raw) {
+    if ($Entry.Engine -eq 'Pty') {
+        $text = Get-ClPtyEntryText $Entry -Raw:$Raw
+        if ($Raw) { return $text }
+        return $text.TrimEnd()
+    }
     $last = $Entry
     $text = Read-ClSlice $last.Start $last.End
     if (-not $text) { return '' }

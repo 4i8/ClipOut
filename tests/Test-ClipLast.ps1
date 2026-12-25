@@ -46,6 +46,7 @@ function Check([string]$Name, [string]$Line, $Expect) {
 function Skip([string]$Name, [string]$Why) { $script:skip++; $script:report.Add("SKIP  $Name ($Why)") }
 
 $win = [bool]$IsWindows
+$pty = (Get-ClState).Engine -eq 'Pty'      # terminal recorder; otherwise the transcript engine
 $savedMode = $global:ClipLast.Mode
 $global:ClipLast.Mode = 'Auto'
 $global:LASTEXITCODE = 0
@@ -67,14 +68,20 @@ Check 'native: stdout + stderr + exit code 3'       $outErr3  { param($t) (($t -
 Check 'exit code survives command and capture'      '"LEC=$LASTEXITCODE"' 'LEC=3'
 Check 'native: stderr lines are not doubled'        $errTwice { param($t) (($t -split "`n" | ForEach-Object Trim) -join ',') -eq 'e1,e1,e2' }
 Check 'native: repeated stdout lines are kept'      $dupOut   { param($t) (($t -split "`n" | ForEach-Object Trim) -join ',') -eq 'X,X,X,X' }
-Check 'native: child sees redirected stdout (Auto)' "& '$pwshExe' -NoProfile -NoLogo -Command `"[Console]::IsOutputRedirected`"" 'True'
-if ($win) {
+if ($pty) {
+    Check 'native: child program sees a real console' "& '$pwshExe' -NoProfile -NoLogo -Command `"[Console]::IsOutputRedirected`"" 'False'
+    Check 'native: a line longer than the window stays one line' "& '$pwshExe' -NoProfile -NoLogo -Command `"'x' * 400`"" ('x' * 400)
+    Check 'native: coloured output is copied without escape codes' "& '$pwshExe' -NoProfile -NoLogo -Command `"[Console]::Write([char]27 + '[32mgreen' + [char]27 + '[0m plain' + [char]10)`"" 'green plain'
+} else {
+    Check 'native: child sees redirected stdout (Auto)' "& '$pwshExe' -NoProfile -NoLogo -Command `"[Console]::IsOutputRedirected`"" 'True'
+}
+if ($win -and -not $pty) {
     Check 'native: `live` keeps the child on the real console' "live '$pwshExe' -NoProfile -NoLogo -Command `"[Console]::IsOutputRedirected`"" { param($t) $t -match 'False' }
+}
+if ($win) {
     Check 'native: ipconfig'                        'ipconfig' { param($t) $t -match 'Windows IP' -or ($t -split "`n").Count -gt 3 }
     Check 'native: whoami'                          'whoami'   ([string](whoami))
     Check 'native: UTF-8 output is decoded'         "& '$pwshExe' -NoProfile -NoLogo -Command `"[Console]::OutputEncoding=[Text.Encoding]::UTF8; 'h$([char]0xE9)llo $([char]0x645)$([char]0x631)'`"" "h$([char]0xE9)llo $([char]0x645)$([char]0x631)"
-} else {
-    Skip 'native: `live` keeps the child on the real console' 'Windows-only switch'
 }
 foreach ($tool in 'node -v', 'git --version', 'npm -v') {
     $exe = ($tool -split ' ')[0]
@@ -98,12 +105,12 @@ Check 'pipeline: PS -> native -> PS'  "'b','a','c' | $sortCmd | ForEach-Object {
 Check 'assignment still captures'     "`$v = $echo1; `"v=`$v`"" 'v=v24.14.0'
 Check 'function wrapping a native'    "function global:__clt { $echo1; 'and-ps' }; __clt" "v24.14.0`nand-ps"
 Check 'alias to a native'             "Set-Alias -Scope Global __cla $(if ($win) { 'whoami' } else { 'whoami' }); __cla" ([string](whoami))
-if ($win) {
-    Check 'pipeline ending in a native (Windows lever)'   "'b','a','c' | $sortCmd" "a`nb`nc"
-    Check 'native with only 2> redirected (Windows lever)' $only2 'visible'
+if ($win -or $pty) {
+    Check 'pipeline ending in a native'   "'b','a','c' | $sortCmd" "a`nb`nc"
+    Check 'native with only 2> redirected' $only2 'visible'
 } else {
-    Skip 'pipeline ending in a native' 'known gap off Windows'
-    Skip 'native with only 2> redirected' 'known gap off Windows'
+    Skip 'pipeline ending in a native' 'known gap of the transcript engine off Windows'
+    Skip 'native with only 2> redirected' 'known gap of the transcript engine off Windows'
 }
 
 # --- errors ----------------------------------------------------------------------
@@ -172,7 +179,7 @@ $want = [ordered]@{
 $bad = foreach ($k in $want.Keys) { $t = (& $mod { Get-ClLineInfo $args[0] } $k).Tty; if ($t -ne $want[$k]) { "$k -> $t" } }
 if (-not $bad) { $pass++; $report.Add('PASS  Auto mode: interactive programs are detected') } else { $fail++; $report.Add("FAIL  Auto mode detection: $($bad -join '; ')") }
 
-if ($win) {
+if ($win -and -not $pty) {
     $lev = & $mod { $script:Cl.Levers }
     if ($lev -and $lev.Scrape -and $lev.Always) {
         & $mod { Invoke-ClAccept 'ipconfig' }; $r1 = "$($lev.Scrape.GetValue($null))|$($lev.Always.GetValue($null))"
@@ -191,4 +198,4 @@ foreach ($r in $report) {
     Write-Host $r -ForegroundColor $color
 }
 Write-Host ''
-Write-Host "$pass passed, $fail failed, $skip skipped  (PowerShell $($PSVersionTable.PSVersion), PSReadLine $((Get-Module PSReadLine).Version), $([Environment]::OSVersion.Platform))" -ForegroundColor $(if ($fail) { 'Red' } else { 'Green' })
+Write-Host "$pass passed, $fail failed, $skip skipped  (engine $((Get-ClState).Engine), marks $((Get-ClState).Markers), PowerShell $($PSVersionTable.PSVersion), PSReadLine $((Get-Module PSReadLine).Version), $([Environment]::OSVersion.Platform))" -ForegroundColor $(if ($fail) { 'Red' } else { 'Green' })

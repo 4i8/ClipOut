@@ -49,13 +49,14 @@ $originalBytes = Bytes $prof
 # --- 1. fresh install -------------------------------------------------------------------
 $r = Install
 It 'fresh install succeeds' { $r.Code -eq 0 -and $r.Out -match 'ClipLast \d+\.\d+\.\d+ is installed' -and $r.Out -match 'Module installed' }
+It 'the installer builds the recorder helper ahead of time' { @(Get-ChildItem (Join-Path $env:CLIPLAST_DATA_DIR 'bin') -Filter 'ClipLast.Native.*.dll').Count -eq 1 }
 It 'all module files and the uninstaller are in place' {
     $want = (Get-ChildItem (Join-Path $root 'src/ClipLast') -File).Name + 'uninstall.ps1' | Sort-Object
     ((Get-ChildItem $target -File).Name | Sort-Object) -join ',' -ceq ($want -join ',')
 }
-It 'profile keeps every original byte and gains exactly one marked block' {
+It 'profile keeps every original byte and gains exactly one marked block, at the top' {
     $now = [IO.File]::ReadAllText($prof)
-    $now.StartsWith($original) -and ([regex]::Matches($now, '# >>> ClipLast >>>')).Count -eq 1 -and
+    $now.EndsWith($original) -and $now.StartsWith('# >>> ClipLast >>>') -and ([regex]::Matches($now, '# >>> ClipLast >>>')).Count -eq 1 -and
     ([regex]::Matches($now, 'Import-Module')).Count -eq 1 -and $now -notmatch "(?<!`r)`n" -and
     ([IO.File]::ReadAllBytes($prof)[0] -eq 0xEF)
 }
@@ -140,16 +141,37 @@ $manual = "Set-Alias ll Get-ChildItem`r`nImport-Module ClipLast`r`n`$after = 1`r
 [IO.File]::WriteAllText($prof, $manual, [Text.UTF8Encoding]::new($false))
 [void](New-Item -ItemType Directory $target -Force); Set-Content (Join-Path $target 'ClipLast.psm1') '# old single-file version'
 $r = Install
-It 'upgrading a manual install adds no second import line' {
-    $r.Code -eq 0 -and $r.Out -match 'pre-release ->' -and [IO.File]::ReadAllText($prof) -ceq $manual
+It 'upgrading a manual install turns its import line into the block at the top, nothing else changes' {
+    $t = [IO.File]::ReadAllText($prof)
+    $r.Code -eq 0 -and $r.Out -match 'pre-release ->' -and $r.Out -match 'moved to the top' -and
+    $t.StartsWith('# >>> ClipLast >>>') -and $t.EndsWith("Set-Alias ll Get-ChildItem`r`n`$after = 1`r`n") -and ([regex]::Matches($t, 'Import-Module')).Count -eq 1
 }
 $r = Uninstall
-It 'uninstall removes the manual import line and nothing else' { [IO.File]::ReadAllText($prof) -ceq "Set-Alias ll Get-ChildItem`r`n`$after = 1`r`n" }
+It 'uninstall then leaves only the user''s own lines' { [IO.File]::ReadAllText($prof) -ceq "Set-Alias ll Get-ChildItem`r`n`$after = 1`r`n" }
+
+$usingProfile = "using namespace System.Text`n#Requires -Version 7`n`n[StringBuilder]::new('ok').ToString()`n"
+[IO.File]::WriteAllText($prof, $usingProfile, [Text.UTF8Encoding]::new($false))
+$r = Install
+It 'a profile that starts with `using` / #requires keeps them first and still runs' {
+    $t = [IO.File]::ReadAllText($prof)
+    $t.StartsWith("using namespace System.Text`n#Requires -Version 7`n# >>> ClipLast >>>") -and (Session '$null') -eq 'ok'
+}
+$r = Uninstall
+It '...and uninstall restores it exactly' { [IO.File]::ReadAllText($prof) -ceq $usingProfile }
 
 $tricky = "# Import-Module ClipLast is mentioned in a comment only`r`nImport-Module ClipLastHelper`r`n"
 [IO.File]::WriteAllText($prof, $tricky, [Text.UTF8Encoding]::new($false))
 $null = Install; $r = Uninstall
 It 'look-alike lines (comment, other module name) survive install + uninstall' { [IO.File]::ReadAllText($prof) -ceq $tricky }
+
+[IO.File]::WriteAllText($prof, $original + "# >>> ClipLast >>>`r`nImport-Module ClipLast`r`n# <<< ClipLast <<<`r`n", [Text.UTF8Encoding]::new($true))
+$r = Install
+It 'a block left at the end by an older installer is moved to the top' {
+    $t = [IO.File]::ReadAllText($prof)
+    $r.Out -match 'moved to the top' -and $t.StartsWith('# >>> ClipLast >>>') -and $t.EndsWith($original) -and ([regex]::Matches($t, '>>> ClipLast')).Count -eq 1
+}
+$r = Uninstall
+It '...and uninstall still restores the original bytes' { (Bytes $prof) -ceq $originalBytes }
 
 [IO.File]::WriteAllText($prof, $original, [Text.UTF8Encoding]::new($true))
 $r = Install @('-NoProfile')

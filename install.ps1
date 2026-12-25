@@ -15,7 +15,8 @@
       1. checks PowerShell and PSReadLine,
       2. downloads the module files and verifies them,
       3. copies them to your user module folder (replacing an older ClipLast),
-      4. adds one marked block to your PowerShell profile, unless it is already there.
+      4. puts one marked block at the top of your PowerShell profile (moving an existing
+         ClipLast entry there); nothing else in the profile is changed.
 
     Running it again updates the module and leaves the profile and your settings alone.
 
@@ -51,7 +52,7 @@ param(
 $script:ClInstallOk = & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $moduleFiles = @('ClipLast.psd1', 'ClipLast.psm1', 'Config.ps1', 'Capture.ps1', 'Output.ps1', 'Commands.ps1')
+    $moduleFiles = @('ClipLast.psd1', 'ClipLast.psm1', 'Config.ps1', 'Pty.ps1', 'Capture.ps1', 'Output.ps1', 'Commands.ps1', 'ClipLast.Native.cs')
     $beginMark = '# >>> ClipLast >>>'
     $endMark = '# <<< ClipLast <<<'
 
@@ -132,6 +133,10 @@ $script:ClInstallOk = & {
             if (-not (Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -eq 0) {
                 return (Fail "$f is empty or missing after download.")
             }
+            if ($f -like '*.cs') {
+                if ((Get-Content -LiteralPath $path -Raw) -notmatch 'namespace ClipLast') { return (Fail "$f is not the expected source file (download damaged?).") }
+                continue
+            }
             $tokens = $null; $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
             if ($errors.Count) { return (Fail "$f is not valid PowerShell (download damaged?): $($errors[0].Message)") }
@@ -177,23 +182,29 @@ $script:ClInstallOk = & {
                 $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
                 $text = [IO.File]::ReadAllText($ProfilePath)
             }
-            $hasBlock = $text.Contains($beginMark)
-            $hasPlain = $text -match '(?m)^[ \t]*Import-Module\s+[^\r\n#]*\bClipLast\b'
-            if ($hasBlock -or $hasPlain) {
+            # The block goes at the top: at start-up the shell is re-hosted inside the terminal
+            # recorder at this line, so nothing placed before it runs twice. An existing block
+            # (or the bare import line of a manual install) is moved; the rest is untouched.
+            $nl = if ($text -match "`r`n") { "`r`n" } elseif ($text) { "`n" } else { [Environment]::NewLine }
+            $block = $beginMark + $nl + $importLine + $nl + $endMark + $nl
+            $b = [regex]::Escape($beginMark); $e = [regex]::Escape($endMark)
+            $rest = [regex]::Replace($text, "(\r?\n)?[ \t]*$b[\s\S]*?$e[ \t]*(\r?\n|$)", { param($m) if ($m.Index -eq 0) { '' } else { $m.Groups[1].Value } })
+            $rest = [regex]::Replace($rest, "(?m)^[ \t]*Import-Module[ \t]+ClipLast[ \t]*(#[^\r\n]*)?(\r?\n|$)", '')
+            # `using` statements and #requires must stay first in a script
+            $head = [regex]::Match($rest, '\A(?:[ \t]*(?:using[ \t][^\r\n]*|#requires[^\r\n]*)?\r?\n)*[ \t]*(?:using[ \t][^\r\n]*|#requires[^\r\n]*)(?:\r?\n|\z)', 'IgnoreCase')
+            $at = if ($head.Success) { $head.Length } else { 0 }
+            $lead = $rest.Substring(0, $at)
+            if ($lead -and -not $lead.EndsWith("`n")) { $lead += $nl }
+            $newText = $lead + $block + $rest.Substring($at)
+            if ($newText -ceq $text) {
                 Say "  Profile already loads ClipLast: $ProfilePath"
             }
             else {
-                $nl = if ($text -match "`r`n") { "`r`n" } elseif ($text) { "`n" } else { [Environment]::NewLine }
-                $block = $beginMark + $nl + $importLine + $nl + $endMark + $nl
-                if (-not $text) { $newText = $block }
-                else {
-                    Copy-Item -LiteralPath $ProfilePath -Destination "$ProfilePath.cliplast-backup" -Force
-                    $sep = if ($text.EndsWith("`n")) { $nl } else { $nl + $nl }
-                    $newText = $text + $sep + $block
-                }
+                if ($text) { Copy-Item -LiteralPath $ProfilePath -Destination "$ProfilePath.cliplast-backup" -Force }
                 [void][IO.Directory]::CreateDirectory((Split-Path -Parent $ProfilePath))
                 [IO.File]::WriteAllText($ProfilePath, $newText, [Text.UTF8Encoding]::new($bom))
-                Say "  Profile updated: $ProfilePath"
+                if ($text -match "$b|(?m)^[ \t]*Import-Module[ \t]+ClipLast\b") { Say "  Profile updated (ClipLast entry moved to the top): $ProfilePath" }
+                else { Say "  Profile updated: $ProfilePath" }
             }
         }
         catch {
@@ -203,12 +214,16 @@ $script:ClInstallOk = & {
     }
 
     # --- settings and activation -------------------------------------------------------
-    $ready = $false
+    $ready = $false; $engine = $null; $recorder = $false
     try {
         Remove-Module ClipLast -Force -ErrorAction Ignore
         Import-Module (Join-Path $target 'ClipLast.psd1') -Global -Force
         if ($CommandName) { Set-ClipboardOutputCommand -Name $CommandName | Out-Null }
         $ready = (Get-ClState).Active
+        $engine = (Get-ClState).Engine
+        # build the recorder's helper now, so the first new window does not have to
+        try { & (Get-Module ClipLast) { Import-ClNative }; $recorder = $true }
+        catch { $recorder = $false; Write-Host "  The terminal recorder could not be built ($($_.Exception.Message)); the transcript engine will be used." -ForegroundColor Yellow }
     }
     catch {
         Write-Host "  The module was installed but reported a problem: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -226,6 +241,7 @@ $script:ClInstallOk = & {
     Write-Host "ClipLast $newVersion is installed." -ForegroundColor Green
     if ($ready) { Say "  It is active in this window. Run a command, then type: $name" }
     else { Say "  Open a new PowerShell window, run a command, then type: $name" }
+    if ($ready -and $engine -ne 'Pty') { Say '  New windows run inside the terminal recorder; this window uses the transcript engine until you close it.' }
     Say "  Everything so far: $name all        Rename: Set-ClipboardOutputCommand -Name <name>"
     return $true
 }

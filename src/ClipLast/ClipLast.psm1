@@ -3,7 +3,8 @@
 # running it again. See README.md for the design.
 #
 #   Config.ps1    persisted settings and the name of the clipboard command
-#   Capture.ps1   transcript, line hook, prompt hook, native-program switches
+#   Pty.ps1       terminal recorder (preferred engine) and ClipLast.Native.cs
+#   Capture.ps1   line hook, prompt hook, and the transcript engine (fallback)
 #   Output.ps1    turning a slice of the transcript into clean text
 #   Commands.ps1  the public commands
 
@@ -11,12 +12,14 @@ Set-StrictMode -Version 3.0
 
 $script:Cl = [ordered]@{
     Active       = $false
-    Path         = $null     # transcript file
+    Engine       = $null     # 'Pty' or 'Transcript', once active
+    Path         = $null     # recording: terminal log (Pty) or transcript
+    Markers      = $false    # Pty: boundary marks reach the log
+    Seq          = 0         # Pty: number of the last accepted line
     Pending      = $null     # line accepted last (running, or the clipboard command itself)
     Last         = $null     # newest history entry
     History      = [System.Collections.Generic.List[hashtable]]::new()
     Dropped      = 0         # entries pushed out by HistoryLimit since the last clear
-    OrigReadLine = $null
     OrigPrompt   = $null
     PromptMark   = -1L       # transcript length just before the prompt was drawn
     Levers       = $null     # reflection handles (Windows)
@@ -29,6 +32,7 @@ $script:Cl = [ordered]@{
 $global:__ClErrorSink = $null
 
 . (Join-Path $PSScriptRoot 'Config.ps1')
+. (Join-Path $PSScriptRoot 'Pty.ps1')
 . (Join-Path $PSScriptRoot 'Capture.ps1')
 . (Join-Path $PSScriptRoot 'Output.ps1')
 . (Join-Path $PSScriptRoot 'Commands.ps1')
@@ -40,6 +44,9 @@ $script:Preset = (Get-Variable -Name ClipLast -Scope Global -ValueOnly -ErrorAct
 
 # Session settings. Change them in your profile after the import.
 $global:ClipLast = [ordered]@{
+    # The settings from Mode down to Utf8 apply to the transcript engine only. With the
+    # terminal recorder every program runs on a real terminal and none of them is needed.
+
     # Auto     : capture native programs through PowerShell, except interactive ones
     # Redirect : always capture native programs through PowerShell
     # Tty      : never touch native programs (best fidelity, weakest capture)
@@ -56,7 +63,8 @@ $global:ClipLast = [ordered]@{
         'ssh', 'sftp', 'ftp', 'telnet', 'mosh', 'wsl', 'ubuntu', 'debian',
         'fzf', 'sk', 'top', 'htop', 'btop', 'btm', 'ntop', 'glances',
         'lazygit', 'gitui', 'tig', 'lazydocker', 'k9s', 'mc', 'far', 'ranger', 'yazi', 'lf', 'nnn',
-        'tmux', 'screen', 'zellij', 'winget', 'choco', 'gdb', 'lldb', 'windbg', 'cdb'
+        'tmux', 'screen', 'zellij', 'winget', 'choco', 'gdb', 'lldb', 'windbg', 'cdb',
+        'aider', 'opencode', 'crush', 'goose', 'amp', 'cursor-agent'
     ), [StringComparer]::OrdinalIgnoreCase)
 
     # Programs that are interactive only when started with no arguments (REPLs, shells).
@@ -78,6 +86,11 @@ $global:ClipLast = [ordered]@{
         '^(gh|az|gcloud|aws|heroku|firebase|vercel|netlify)\s+(auth\s+)?(login|configure|init)\b'
         '^(python|python3|py)\s+(-i\b|-m\s+(pdb|IPython)\b)'
         '^ollama\s+run\b'
+        # AI coding assistants: full-screen unless asked for a one-shot answer
+        '^claude\b(?!.*\s(-p|--print)\b)(?!\s+(--version|-v|--help|-h|doctor|update|config|mcp)\b)'
+        '^codex\b(?!\s+(exec|--version|--help|-h|login|logout|completion)\b)'
+        '^gemini\b(?!.*\s(-p|--prompt)\b)(?!\s+(--version|-v|--help|-h)\b)'
+        '^(copilot|qwen)\b(?!.*\s(-p|--prompt)\b)(?!\s+(--version|--help|-h)\b)'
     ))
 
     # Decode native output as UTF-8 while it is being captured (Windows).
@@ -86,9 +99,9 @@ $global:ClipLast = [ordered]@{
 
 $ExecutionContext.SessionState.Module.OnRemove = {
     try { Set-ClNativeCapture $false } catch { }
-    if ($script:Cl.OrigReadLine) {
-        Set-Item -Path function:global:PSConsoleHostReadLine -Value $script:Cl.OrigReadLine
-    }
+    $hook = Get-Alias -Name PSConsoleHostReadLine -Scope Global -ErrorAction Ignore
+    if ($hook -and $hook.Definition -eq '__ClipLastReadLine') { Remove-Item -LiteralPath Alias:\PSConsoleHostReadLine -Force -ErrorAction Ignore }
+    Remove-Item -LiteralPath function:\__ClipLastReadLine -Force -ErrorAction Ignore
     $cur = $function:global:prompt
     if ($script:Cl.OrigPrompt -and $cur -and $cur.Module -and $cur.Module.Name -eq 'ClipLast') {
         Set-Item -Path function:global:prompt -Value $script:Cl.OrigPrompt

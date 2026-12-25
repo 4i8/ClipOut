@@ -1,6 +1,6 @@
 @{
     RootModule           = 'ClipLast.psm1'
-    ModuleVersion        = '0.2.1'
+    ModuleVersion        = '0.3.1'
     GUID                 = '6b0c9f0e-6a0f-4d0b-9c59-2f6a4a1d7c31'
     Author               = 'ClipLast contributors'
     Copyright            = '(c) 2026 ClipLast contributors. Licensed under the Apache License, Version 2.0.'
@@ -13,6 +13,7 @@
         'Get-ClipboardOutputCommand'
         'Clear-ClipboardOutputHistory'
         'Set-ClMode'
+        'Set-ClEngine'
         'Get-ClState'
         'live'
     )

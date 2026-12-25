@@ -24,6 +24,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 # The user's existing profile (also provides a file-backed clipboard for the headless box).
 USER_PROFILE = textwrap.dedent(f"""\
     # existing user configuration
+    Import-Module PSReadLine
     function prompt {{ "PS> " }}
     function global:Set-Clipboard {{ param($Value) [IO.File]::WriteAllText('{CLIP}', ($Value -join "`n")) }}
     $env:MY_SETTING = 'keep me'
@@ -112,13 +113,18 @@ try:
     check("fresh install via `irm | iex` succeeds", "is installed." in out and "Module installed" in out, out)
     check("installer says it is active in this window", "It is active in this window" in out, out)
     check("module files landed in the user module folder", os.path.exists(os.path.join(MODULE, "ClipLast.psd1")))
-    check("profile: original content first, then one marked block",
-          profile().startswith(USER_PROFILE) and profile().count("Import-Module ClipLast") == 1 and "# >>> ClipLast >>>" in profile(), profile())
+    check("profile: one marked block at the top, then the original content untouched",
+          profile().endswith(USER_PROFILE) and profile().startswith("# >>> ClipLast >>>") and profile().count("Import-Module ClipLast") == 1, profile())
+    run("(Get-ClState).Engine")
+    check("the window that ran the installer is not re-hosted: it uses the transcript engine", tail(2).split("\n")[0].strip() == "Transcript", tail(3))
     run("/bin/echo right-away")
     check("works in the same window, no restart", copy() == "right-away", tail())
 
     # 2. clean new session
     new_window()
+    run("(Get-ClState).Engine")
+    check("new window runs inside the terminal recorder", tail(2).split("\n")[0].strip() == "Pty", tail(3))
+    run("Clear-ClipboardOutputHistory")
     run("$env:MY_SETTING")
     check("new window: user's own profile settings still load", "keep me" in tail(3), tail())
     run("/bin/echo v24.14.0")
@@ -138,8 +144,10 @@ try:
           "Remove-Item" not in screen() and "being used by another process" not in screen(), tail(14))
     run("/bin/echo after-update")
     check("still works after updating in place", copy() == "after-update", tail())
-    run("$f = [Reflection.BindingFlags]'Instance, NonPublic, Public'; $d = [System.Management.Automation.Host.PSHostUserInterface].GetProperty('TranscriptionData', $f).GetValue($Host.UI); @($d.GetType().GetProperty('Transcripts', $f).GetValue($d)).Count")
-    check("update re-uses the running recording instead of starting a second one", tail(2).split("\n")[0].strip() == "1", tail(3))
+    run("(Get-ClState).Engine")
+    check("after updating in a recorded window the recorder is still in use", tail(2).split("\n")[0].strip() == "Pty", tail(3))
+    run("python3 -c \"import sys; print(sys.stdout.isatty())\"")
+    check("programs still see a real terminal after the update", copy() == "True", tail())
     run("Import-Module ClipLast -Force")
     run("/bin/echo forced")
     check("Import-Module -Force in a live window keeps working", copy() == "forced", tail())
@@ -158,6 +166,29 @@ try:
     new_window()
     run("/bin/echo kept")
     check("update keeps the chosen name", copy("copyout") == "kept", tail())
+
+    # 4b. the transcript engine as an explicit choice, and back
+    run("Set-ClEngine Transcript")
+    new_window()
+    run("(Get-ClState).Engine")
+    check("Set-ClEngine Transcript: new windows use the transcript engine", tail(2).split("\n")[0].strip() == "Transcript", tail(3))
+    run("/bin/echo via-transcript")
+    check("...and copying works there", copy("copyout") == "via-transcript", tail())
+    run("Set-ClEngine Auto")
+    new_window()
+    run("(Get-ClState).Engine")
+    check("Set-ClEngine Auto: back to the recorder", tail(2).split("\n")[0].strip() == "Pty", tail(3))
+
+    # 4c. an interactive shell started inside a recorded window shares the recording
+    run("/bin/echo outer-before")
+    tmux("send-keys", "-t", SESSION, "-l", "--", f"{PWSH} -NoLogo"); tmux("send-keys", "-t", SESSION, "Enter"); time.sleep(5)
+    run("(Get-ClState).Engine")
+    check("nested interactive pwsh: uses the recorder it is already inside", tail(2).split("\n")[0].strip() == "Pty", tail(3))
+    run("/bin/echo inner-output")
+    check("nested interactive pwsh: copy works", copy("copyout") == "inner-output", tail())
+    run("exit")
+    run("/bin/echo outer-after")
+    check("back in the outer shell: copy still works", copy("copyout") == "outer-after", tail())
 
     # 5. uninstall with the documented one-liner
     run(f"irm {BASE}/uninstall.ps1 | iex")

@@ -150,16 +150,20 @@ function Set-ClNativeCapture([bool]$Redirect) {
 }
 
 function Install-ClPrompt {
-    # Prompts that draw with Write-Host (oh-my-posh style themes, custom prompts) end up
-    # in the transcript. Wrapping the prompt lets us note where the command's output
-    # ended before the prompt is drawn. Re-applied whenever something replaces `prompt`.
+    # Wrapping the prompt lets us note where a command's output ended, before the prompt
+    # is drawn (themed prompts would otherwise be copied as the last line of the output).
+    # Re-applied whenever something replaces `prompt`.
     $cur = $function:global:prompt
     if (-not $cur) { return }
     if ($cur.Module -and $cur.Module.Name -eq $ExecutionContext.SessionState.Module.Name) { return }
     $script:Cl.OrigPrompt = $cur
     Set-Item -Path function:global:prompt -Value {
         $ok = $?                                   # must be first: prompts often show $?
-        try { $script:Cl.PromptMark = Get-ClSettledLength } catch { }
+        try {
+            $script:Cl.PromptMark = if ($script:Cl.Engine -eq 'Pty') {
+                if ($script:Cl.Pending) { Write-ClMark 'E' $script:Cl.Pending.Seq } else { -1L }
+            } else { Get-ClSettledLength }
+        } catch { }
         if (-not $ok) { Write-Error 'x' -ErrorAction Ignore }   # hand the original prompt the same $?
         & $script:Cl.OrigPrompt
     }
@@ -172,7 +176,8 @@ function Get-ClHistoryLimit {
 }
 
 function Invoke-ClAccept([string]$Line) {
-    # Runs inside PSReadLine every time a command line is accepted, before it executes.
+    # Runs every time a command line is accepted, before it executes.
+    if ($script:Cl.Engine -eq 'Pty') { Invoke-ClPtyAccept $Line; return }
     $s = $script:Cl
     $now = Get-ClSettledLength
     $p = $s.Pending
@@ -189,7 +194,7 @@ function Invoke-ClAccept([string]$Line) {
     if ($p -and -not $p.IsCl) {
         $end = if ($s.PromptMark -ge $p.Start -and $s.PromptMark -le $now) { $s.PromptMark } else { $now }
         $entry = @{
-            Start = $p.Start; End = $end; Text = $p.Text; Tty = $p.Tty
+            Engine = 'Transcript'; Start = $p.Start; End = $end; Text = $p.Text; Tty = $p.Tty
             Gap = $p.Gap; Errors = $global:__ClErrorSink
         }
         $s.Last = $entry
@@ -222,7 +227,7 @@ function Initialize-ClipLast {
     if ($oneShot -and -not ($argv -match '^[-/]noe(xit)?$')) { return }
     if ([Console]::IsInputRedirected) { return }
 
-    try { Import-Module PSReadLine -ErrorAction Stop } catch {
+    try { Import-Module PSReadLine -Global -ErrorAction Stop } catch {
         Write-Warning 'ClipLast: PSReadLine is not available, cl is disabled.'
         return
     }
@@ -230,15 +235,31 @@ function Initialize-ClipLast {
     $root = Get-ClDataDir
     [void][IO.Directory]::CreateDirectory($root)
 
-    # remove transcripts of sessions that no longer exist
-    foreach ($f in [IO.Directory]::GetFiles($root, 'session-*.log')) {
-        if ([IO.Path]::GetFileName($f) -match '^session-(\d+)\.log$') {
+    # remove recordings of sessions that no longer exist
+    foreach ($f in [IO.Directory]::GetFiles($root, '*.log')) {
+        if ([IO.Path]::GetFileName($f) -match '^(?:session|pty)-(\d+)\.log$') {
             $alive = $false
             try { $alive = (Get-Process -Id ([int]$Matches[1]) -ErrorAction Stop).ProcessName -match 'pwsh|powershell' } catch { }
             if (-not $alive) { try { [IO.File]::Delete($f) } catch { } }
         }
     }
 
+    # Preferred engine: the terminal recorder. Either we are already inside one, or this
+    # is shell start-up and we re-host the shell in one (which does not return).
+    if ((Get-ClEnginePreference) -ne 'Transcript') {
+        $inside = $false
+        try { $inside = Initialize-ClPty } catch { $inside = $false }
+        if (-not $inside -and (Test-ClStartup)) { [void](Start-ClProxy) }
+        if ($inside) {
+            if (-not (Install-ClReadLineHook)) { return }
+            Install-ClPrompt
+            $script:Cl.Active = $true
+            return
+        }
+    }
+
+    # Fallback engine: PowerShell's transcript.
+    $script:Cl.Engine = 'Transcript'
     $script:Cl.Path = Join-Path $root "session-$PID.log"
     # When the module is re-imported in the same window (an update, Import-Module -Force)
     # the transcript of the previous instance is still running on this file. Keep using
@@ -278,22 +299,32 @@ function Initialize-ClipLast {
         try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
     }
 
-    # Hook "a command line was accepted": wrap the function the console host calls to
-    # read a line. Calling the original first keeps $? intact for PSReadLine.
-    $script:Cl.OrigReadLine = $function:global:PSConsoleHostReadLine
-    if (-not $script:Cl.OrigReadLine) {
-        Write-Warning 'ClipLast: PSConsoleHostReadLine not found, cl is disabled.'
-        return
-    }
-    Set-Item -Path function:global:PSConsoleHostReadLine -Value {
-        [System.Diagnostics.DebuggerHidden()]
-        param()
-        $line = & $script:Cl.OrigReadLine
-        try { if (-not [string]::IsNullOrWhiteSpace($line)) { Invoke-ClAccept $line } } catch { }
-        $line
-    }
-
+    if (-not (Install-ClReadLineHook)) { return }
     Install-ClPrompt
     Set-ClNativeCapture ($global:ClipLast.Mode -ne 'Tty')
     $script:Cl.Active = $true
+}
+
+function Install-ClReadLineHook {
+    # Hook "a command line was accepted". The console host runs the command named
+    # PSConsoleHostReadLine to read each line. A global ALIAS with that name wins over
+    # the function, so our reader is called first and then calls whatever function is
+    # current. Replacing the function instead would not survive a profile that imports
+    # PSReadLine (or a shell-integration script) after ClipLast: that re-defines it.
+    if (-not $function:global:PSConsoleHostReadLine) {
+        Write-Warning 'ClipLast: PSConsoleHostReadLine not found, the clipboard command is disabled.'
+        return $false
+    }
+    Set-Item -Path function:global:__ClipLastReadLine -Value {
+        [System.Diagnostics.DebuggerHidden()]
+        param()
+        $ok = $?
+        try { Install-ClPrompt } catch { }                       # a theme may have replaced `prompt`
+        if (-not $ok) { Write-Error 'x' -ErrorAction Ignore }    # hand PSReadLine the same $?
+        $line = & $function:global:PSConsoleHostReadLine
+        try { if (-not [string]::IsNullOrWhiteSpace($line)) { Invoke-ClAccept $line } } catch { }
+        $line
+    }
+    Set-Alias -Name PSConsoleHostReadLine -Value __ClipLastReadLine -Scope Global -Force
+    $true
 }

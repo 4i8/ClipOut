@@ -5,11 +5,16 @@ all) inside tmux, types commands, types `cl`, and checks what reached the clipbo
 Linux/macOS only (needs tmux). Set-Clipboard is replaced by a function that writes
 to a file, because a headless box has no clipboard.
 
-    python3 tests/e2e_tmux.py [path-to-pwsh]
+    python3 tests/e2e_tmux.py [path-to-pwsh] [pty|transcript]
+
+The second argument picks the engine (default: pty, the terminal recorder). A few
+expectations differ between the two and are marked with `PTY`.
 """
 import os, re, subprocess, sys, time, tempfile, textwrap
 
 PWSH = sys.argv[1] if len(sys.argv) > 1 else "pwsh"
+ENGINE = (sys.argv[2] if len(sys.argv) > 2 else "pty").lower()
+PTY = ENGINE == "pty"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODULE = os.path.join(os.path.dirname(HERE), "src", "ClipLast", "ClipLast.psd1")
 WORK = tempfile.mkdtemp(prefix="cltest-")
@@ -19,9 +24,16 @@ SESSION = "cltest"
 open(os.path.join(WORK, "profile.ps1"), "w").write(textwrap.dedent(f"""
     function prompt {{ "PS> " }}
     $env:CLIPLAST_CONFIG_DIR = '{WORK}/config'
+    $env:CLIPLAST_ENGINE = '{"Pty" if PTY else "Transcript"}'
     function global:Set-Clipboard {{ param($Value) [IO.File]::WriteAllText('{CLIP}', ($Value -join "`n")) }}
     Set-Location '{WORK}'
     Import-Module '{MODULE}'
+    # What real profiles do AFTER the ClipLast block (it sits at the top): import
+    # PSReadLine again, which re-defines the global PSConsoleHostReadLine, and let a
+    # theme replace the prompt function.
+    Import-Module PSReadLine
+    Set-PSReadLineOption -PredictionSource None
+    function global:prompt {{ "PS> " }}
 """))
 open(os.path.join(WORK, "mixed.ps1"), "w").write(
     "'from script'\n/bin/echo native-in-script\n[pscustomobject]@{A=1;B='two'}\n")
@@ -84,6 +96,10 @@ def cl(command="cl"):
     return clip(), msg
 
 
+def tail(n=6):
+    return "\n".join([l for l in screen().split("\n") if l.strip()][-n:])
+
+
 results = []
 
 
@@ -130,8 +146,8 @@ case("native: each stderr line appears once (transcript writes them twice)",
 case("native: genuinely repeated stdout lines are kept",
      ["bash -c 'echo X; echo X; echo X; echo X'"], "X\nX\nX\nX")
 case("native: ANSI colours are stripped", [r"/bin/echo -e '\e[31mred\e[0m plain'"], "red plain")
-case("native: carriage-return progress redraws become separate lines (PowerShell splits on CR)",
-     [r"printf '10%%\r50%%\r100%%\n'; /bin/echo done"], "10%\n50%\n100%\ndone")
+case("native: carriage-return progress " + ("shows its final state" if PTY else "becomes separate lines (PowerShell splits on CR)"),
+     [r"printf '10%%\r50%%\r100%%\n'; /bin/echo done"], "100%\ndone" if PTY else "10%\n50%\n100%\ndone")
 case("native: non-ASCII text", ["/bin/echo 'héllo مرحبا 日本'"], "héllo مرحبا 日本")
 case("native: blank lines inside output are kept", ["bash -c 'echo a; echo; echo b'"], "a\n\nb")
 
@@ -212,9 +228,6 @@ got, _ = cl()
 check("recovers after the user runs Stop-Transcript", got == "recovered", repr(got))
 
 # --- `all` and history ----------------------------------------------------------
-def tail(n=6):
-    return "\n".join([l for l in screen().split("\n") if l.strip()][-n:])
-
 run("Clear-ClipboardOutputHistory")
 got, msg = cl()
 check("after Clear-ClipboardOutputHistory there is nothing to copy", got is None and msg == "Nothing to copy!", f"{got!r} {msg!r}")
@@ -287,12 +300,50 @@ check("rename: switching back to cl", got == "back-to-cl", repr(got))
 # --- known limitation, asserted so it stays documented ----------------------------
 run("'x','y' | cat")
 got, msg = cl()
-check("LIMITATION (non-Windows): a native program that ends a pipeline writes straight to the terminal",
-      got is None and "Nothing to copy!" in "\n".join(screen().rstrip().split("\n")[-4:]), f"{got!r} {msg!r}")
+if PTY:
+    check("a native program that ends a pipeline is captured", got == "x\ny", f"{got!r} {msg!r}")
+else:
+    check("LIMITATION (transcript engine, non-Windows): a native program that ends a pipeline writes straight to the terminal",
+          got is None and "Nothing to copy!" in "\n".join(screen().rstrip().split("\n")[-4:]), f"{got!r} {msg!r}")
 run("bash -c 'echo visible; echo hidden >&2' 2>$null")
 got, msg = cl()
-check("LIMITATION: native stdout with only `2>` redirected bypasses PowerShell (stdout is not captured)",
-      got is not None and "visible" not in got, f"{got!r} {msg!r}")
+if PTY:
+    check("native with only `2>` redirected: what was displayed is captured", got == "visible", f"{got!r} {msg!r}")
+else:
+    check("LIMITATION (transcript engine): native stdout with only `2>` redirected bypasses PowerShell",
+          got is not None and "visible" not in got, f"{got!r} {msg!r}")
+
+# --- things only a real terminal gives (terminal recorder) -------------------------
+run("(Get-ClState).Engine")
+check("engine in use: " + ENGINE, tail(2).split("\n")[0].strip().lower() == ENGINE, tail(3))
+case("native programs " + ("see a real terminal" if PTY else "see redirected output"),
+     ['python3 -c "import sys; print(sys.stdout.isatty(), sys.stdin.isatty())"'], "True True" if PTY else "False True")
+if PTY:
+    run("(Get-ClState).Markers")
+    check("boundary marks reach the recording", tail(2).split("\n")[0].strip() == "True", tail(3))
+    case("colour from a tool that only colours for a terminal is shown, and stripped from the copy",
+         ["ls --color=auto -d /tmp"], "/tmp")
+    case("a line longer than the window is copied as one line", ['python3 -c "print(\'x\' * 300)"'], "x" * 300)
+    case("a long line with spaces keeps them", ['python3 -c "print(\'ab \' * 60)"'], ("ab " * 60).rstrip())
+    # a prompt without a line break is visible while the program waits, and the answer can be typed
+    tmux("send-keys", "-t", SESSION, "-l", "--", "bash -c 'printf \"name: \"; read x; echo got $x'")
+    tmux("send-keys", "-t", SESSION, "Enter"); time.sleep(1.2)
+    visible = "name:" in screen().rstrip().split("\n")[-1]
+    tmux("send-keys", "-t", SESSION, "-l", "--", "bob"); tmux("send-keys", "-t", SESSION, "Enter"); time.sleep(0.6); wait_prompt()
+    got, _ = cl()
+    check("an interactive prompt without a newline appears immediately", visible, screen()[-200:])
+    check("...and the exchange is copied as it appeared", got == "name: bob\ngot bob", repr(got))
+    case("a full-screen program leaves no residue in the copy",
+         ["bash -c 'printf \"before\\n\"; tput smcup; printf \"FULL SCREEN UI\"; sleep 0.3; tput rmcup; printf \"after\\n\"'"], "before\nafter")
+    case("progress drawn by moving the cursor up shows its final state",
+         [r"""bash -c 'printf "a 10%%\nb 10%%\n"; sleep 0.1; printf "\033[2A\033[Ka 100%%\n\033[Kb 100%%\n"'"""], "a 100%\nb 100%")
+    case("Clear-Host inside a command: only what follows is copied", ["'gone'; Clear-Host; 'kept'"], "kept")
+    run("/bin/echo before-nested")
+    run(f"{PWSH} -NoProfile -NoLogo -Command \"'from a nested pwsh'\"")
+    got, _ = cl()
+    check("a nested non-interactive pwsh is just another program", got == "from a nested pwsh", repr(got))
+    case("output taller than the window (300 lines) with colours", ["1..300 | ForEach-Object { \"$($PSStyle.Foreground.Green)row $_$($PSStyle.Reset)\" }"],
+         "\n".join(f"row {i}" for i in range(1, 301)))
 
 # --- terminal-mode decisions (what Windows would run attached to the console) -----
 decide = {
@@ -313,5 +364,5 @@ check("Auto mode picks console-attached execution for interactive programs only"
 run("exit", wait=False)
 tmux("kill-session", "-t", SESSION + "-keep")
 failed = [n for n, ok in results if not ok]
-print(f"\n{len(results) - len(failed)}/{len(results)} passed")
+print(f"\n{len(results) - len(failed)}/{len(results)} passed  (engine: {ENGINE})")
 sys.exit(1 if failed else 0)

@@ -1,6 +1,6 @@
 # Persisted settings (config.json) and the user-chosen name of the clipboard command.
 
-$script:ClDefaults = @{ CommandName = 'cl'; HistoryLimit = 100 }
+$script:ClDefaults = @{ CommandName = 'cl'; HistoryLimit = 100; Engine = 'Auto' }
 
 $script:ClKeywords = @(
     'begin', 'break', 'catch', 'class', 'clean', 'continue', 'data', 'define', 'do', 'dynamicparam',
@@ -33,6 +33,7 @@ function Read-ClConfig {
             if ($json['CommandName'] -is [string] -and -not (Test-ClCommandName $json['CommandName'])) {
                 $cfg.CommandName = $json['CommandName']
             }
+            if ("$($json['Engine'])" -match '^(Auto|Pty|Transcript)$') { $cfg.Engine = "$($json['Engine'])" }
             $limit = 0
             if ([int]::TryParse([string]$json['HistoryLimit'], [ref]$limit) -and $limit -ge 1) {
                 $cfg.HistoryLimit = $limit
@@ -47,7 +48,7 @@ function Read-ClConfig {
 function Save-ClConfig([hashtable]$Config) {
     $dir = Get-ClConfigDir
     [void][IO.Directory]::CreateDirectory($dir)
-    $json = [ordered]@{ CommandName = $Config.CommandName; HistoryLimit = $Config.HistoryLimit } | ConvertTo-Json
+    $json = [ordered]@{ CommandName = $Config.CommandName; HistoryLimit = $Config.HistoryLimit; Engine = $Config.Engine } | ConvertTo-Json
     [IO.File]::WriteAllText((Join-Path $dir 'config.json'), $json + [Environment]::NewLine)
 }
 

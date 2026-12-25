@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / pwsh ${{ matrix.pwsh }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        # oldest supported LTS, current LTS, current stable
+        pwsh: ['7.4.22', '7.6.11', '7.7.1']
+    env:
+      POWERSHELL_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PowerShell ${{ matrix.pwsh }}
+        shell: pwsh
+        run: |
+          $v = '${{ matrix.pwsh }}'
+          $arch = if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'arm64' } else { 'x64' }
+          $asset = if ($IsWindows) { "PowerShell-$v-win-$arch.zip" }
+                   elseif ($IsMacOS) { "powershell-$v-osx-$arch.tar.gz" }
+                   else { "powershell-$v-linux-$arch.tar.gz" }
+          $dir = Join-Path $env:RUNNER_TEMP "pwsh-$v"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $file = Join-Path $env:RUNNER_TEMP $asset
+          Invoke-WebRequest "https://github.com/PowerShell/PowerShell/releases/download/v$v/$asset" -OutFile $file
+          if ($IsWindows) { Expand-Archive $file -DestinationPath $dir -Force }
+          else { tar -xzf $file -C $dir; chmod +x (Join-Path $dir 'pwsh') }
+          $exe = Join-Path $dir $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
+          & $exe -NoProfile -Command '"PowerShell $($PSVersionTable.PSVersion), PSReadLine $((Get-Module PSReadLine -ListAvailable)[0].Version)"'
+          "PWSH_UNDER_TEST=$exe" >> $env:GITHUB_ENV
+
+      - name: Unit tests
+        shell: pwsh
+        run: '& $env:PWSH_UNDER_TEST -NoProfile -File tests/Unit.Tests.ps1; exit $LASTEXITCODE'
+
+      - name: Installer tests
+        shell: pwsh
+        run: '& $env:PWSH_UNDER_TEST -NoProfile -File tests/Install.Tests.ps1; exit $LASTEXITCODE'
+
+      # The interactive suites drive a real terminal through tmux and use GNU tools.
+      - name: End-to-end tests (interactive session in tmux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq tmux
+          python3 tests/e2e_tmux.py "$PWSH_UNDER_TEST"
+          python3 tests/e2e_install_tmux.py "$PWSH_UNDER_TEST"

@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""End-to-end tests for ClipLast: drives a REAL interactive pwsh (PSReadLine and
+all) inside tmux, types commands, types `cl`, and checks what reached the clipboard.
+
+Linux/macOS only (needs tmux). Set-Clipboard is replaced by a function that writes
+to a file, because a headless box has no clipboard.
+
+    python3 tests/e2e_tmux.py [path-to-pwsh]
+"""
+import os, re, subprocess, sys, time, tempfile, textwrap
+
+PWSH = sys.argv[1] if len(sys.argv) > 1 else "pwsh"
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODULE = os.path.join(os.path.dirname(HERE), "src", "ClipLast", "ClipLast.psd1")
+WORK = tempfile.mkdtemp(prefix="cltest-")
+CLIP = os.path.join(WORK, "clip.txt")
+SESSION = "cltest"
+
+open(os.path.join(WORK, "profile.ps1"), "w").write(textwrap.dedent(f"""
+    function prompt {{ "PS> " }}
+    $env:CLIPLAST_CONFIG_DIR = '{WORK}/config'
+    function global:Set-Clipboard {{ param($Value) [IO.File]::WriteAllText('{CLIP}', ($Value -join "`n")) }}
+    Set-Location '{WORK}'
+    Import-Module '{MODULE}'
+"""))
+open(os.path.join(WORK, "mixed.ps1"), "w").write(
+    "'from script'\n/bin/echo native-in-script\n[pscustomobject]@{A=1;B='two'}\n")
+
+
+def tmux(*a):
+    return subprocess.run(["tmux", *a], capture_output=True, text=True).stdout
+
+
+def start():
+    tmux("kill-session", "-t", SESSION)
+    tmux("new-session", "-d", "-s", SESSION, "-x", "120", "-y", "30",
+         f"{PWSH} -NoLogo -NoProfile -NoExit -File {WORK}/profile.ps1")
+    time.sleep(4)
+
+
+def screen():
+    return tmux("capture-pane", "-t", SESSION, "-p", "-S", "-3000")
+
+
+def wait_prompt(timeout=20):
+    """Wait until the last non-empty screen line is an empty prompt."""
+    end = time.time() + timeout
+    while time.time() < end:
+        lines = [l for l in screen().split("\n") if l.strip()]
+        if lines and lines[-1].rstrip().endswith("PS>"):
+            return
+        time.sleep(0.15)
+    raise RuntimeError("prompt did not come back:\n" + screen()[-600:])
+
+
+def run(line, wait=True):
+    for part in line.split("\n"):
+        tmux("send-keys", "-t", SESSION, "-l", "--", part)
+        tmux("send-keys", "-t", SESSION, "Enter")
+        time.sleep(0.25)
+    if wait:
+        time.sleep(0.2)
+        wait_prompt()
+
+
+def clip():
+    try:
+        return open(CLIP, encoding="utf-8").read().replace("\r\n", "\n")
+    except FileNotFoundError:
+        return None
+
+
+def cl(command="cl"):
+    """Type the clipboard command; return (clipboard-or-None, message it printed)."""
+    if os.path.exists(CLIP):
+        os.remove(CLIP)
+    run(command)
+    lines = [l for l in screen().split("\n") if l.strip()]
+    msg = next((l.strip() for l in reversed(lines[-5:]) if "Copied!" in l or "Nothing to copy!" in l),
+               lines[-2].strip() if len(lines) >= 2 else "")
+    return clip(), msg
+
+
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append((name, ok))
+    print(("PASS  " if ok else "FAIL  ") + name)
+    if not ok and detail:
+        print(textwrap.indent(detail, "        "))
+
+
+def case(name, commands, expect, message="Copied!"):
+    """expect: exact string, compiled regex, or callable(text) -> bool."""
+    for c in commands:
+        run(c)
+    got, msg = cl()
+    if isinstance(expect, str):
+        ok = got == expect
+    elif hasattr(expect, "search"):
+        ok = got is not None and expect.search(got) is not None
+    elif expect is None:
+        ok = got is None
+    else:
+        ok = got is not None and expect(got)
+    ok = ok and msg.startswith(message)
+    check(name, ok, f"clipboard: {got!r}\nmessage:   {msg!r}")
+    return got
+
+
+start()
+
+# --- nothing captured yet ----------------------------------------------------
+got, msg = cl()
+check("cl before any command -> Nothing to copy!", got is None and msg == "Nothing to copy!", f"{got!r} {msg!r}")
+
+# --- native executables --------------------------------------------------------
+case("native: single line (like `node -v`)", ["/bin/echo v24.14.0"], "v24.14.0")
+case("native: 300 lines, far more than one screen", ["seq 1 300"],
+     "\n".join(str(i) for i in range(1, 301)))
+case("native: stdout + stderr, non-zero exit", ["bash -c 'echo out; echo err >&2; exit 3'"],
+     lambda t: sorted(t.split("\n")) == ["err", "out"])
+case("exit code survives the command AND cl", ['"LEC=$LASTEXITCODE"'], "LEC=3")
+case("native: each stderr line appears once (transcript writes them twice)",
+     ["bash -c 'echo e1 >&2; echo e1 >&2; echo e2 >&2'"], "e1\ne1\ne2")
+case("native: genuinely repeated stdout lines are kept",
+     ["bash -c 'echo X; echo X; echo X; echo X'"], "X\nX\nX\nX")
+case("native: ANSI colours are stripped", [r"/bin/echo -e '\e[31mred\e[0m plain'"], "red plain")
+case("native: carriage-return progress redraws become separate lines (PowerShell splits on CR)",
+     [r"printf '10%%\r50%%\r100%%\n'; /bin/echo done"], "10%\n50%\n100%\ndone")
+case("native: non-ASCII text", ["/bin/echo 'héllo مرحبا 日本'"], "héllo مرحبا 日本")
+case("native: blank lines inside output are kept", ["bash -c 'echo a; echo; echo b'"], "a\n\nb")
+
+# --- PowerShell commands -------------------------------------------------------
+case("PS: Get-Location (formatted table)", ["Get-Location"], f"Path\n----\n{WORK}")
+case("PS: Get-ChildItem", ["Get-ChildItem"],
+     lambda t: "Directory:" in t and "mixed.ps1" in t and "profile.ps1" in t and "UnixMode" in t)
+case("PS: Get-Process table", ["Get-Process | Select-Object -First 5"],
+     lambda t: "ProcessName" in t and len(t.split("\n")) >= 7)
+case("PS: Format-List", ["[pscustomobject]@{Name='a';Value=42} | Format-List"], "Name  : a\nValue : 42")
+case("PS: Write-Host / warning / verbose streams", ["Write-Host hi; Write-Warning careful; Write-Verbose v -Verbose"],
+     "hi\nWARNING: careful\nVERBOSE: v")
+case("PS: semicolon-separated statements", ["'one'; 'two'; 3"], "one\ntwo\n3")
+
+# --- pipelines, aliases, functions, scripts ------------------------------------
+case("pipeline: PS -> PS", ["1..5 | ForEach-Object { $_ * 2 }"], "2\n4\n6\n8\n10")
+case("pipeline: native -> PS", ["bash -c 'echo b; echo a; echo c' | Sort-Object"], "a\nb\nc")
+case("pipeline: PS -> native -> PS", ["'x','y' | cat | ForEach-Object { $_ }"], "x\ny")
+case("capturing into a variable still works", ["$v = /bin/echo captured; \"v=$v\""], "v=captured")
+case("alias to a native program", ["Set-Alias say /bin/echo", "say via-alias"], "via-alias")
+case("function wrapping a native program", ["function gs { /bin/echo from-func; 'and-ps' }", "gs"], "from-func\nand-ps")
+case("script file mixing PS objects and a native program", ["./mixed.ps1"],
+     lambda t: t.startswith("from script\nnative-in-script\n") and re.search(r"A B\n- -\n1 two$", t))
+case("multi-line command (continuation prompt)", ["1..3 |\n  ForEach-Object { \"n$_\" }"], "n1\nn2\nn3")
+case("same command line twice in a row", ["/bin/echo again", "/bin/echo again"], "again")
+case("stream merge 2>&1", ["bash -c 'echo o; echo e >&2' 2>&1 | ForEach-Object { \"<$_>\" }"],
+     lambda t: sorted(t.split("\n")) == ["<e>", "<o>"])
+
+# --- errors --------------------------------------------------------------------
+case("error: non-terminating cmdlet error, once", ["Get-Item /nope"],
+     "Get-Item: Cannot find path '/nope' because it does not exist.")
+case("error: followed by normal output", ["Get-Item /nope; 'after'"],
+     "Get-Item: Cannot find path '/nope' because it does not exist.\nafter")
+case("error: Write-Error inside a function", ["function f { [CmdletBinding()]param() Write-Error 'in f' }", "f"],
+     "f: in f")
+case("error: throw", ["throw 'kaboom'"], "Exception: kaboom")
+case("error: .NET exception", ["1/0"], "RuntimeException: Attempted to divide by zero.")
+case("error: multi-line message", ['Write-Error "two`nlines"'], "Write-Error: two\nlines")
+case("error: command not found", ["no-such-command-xyz"],
+     lambda t: t.count("no-such-command-xyz") >= 1 and t.count("is not recognized") == 1)
+case("error: native failure text", ["ls /definitely/not/here"],
+     lambda t: t.count("No such file or directory") == 1)
+
+# --- cl itself -----------------------------------------------------------------
+run("/bin/echo keep-me")
+a, _ = cl(); b, _ = cl(); c, _ = cl()
+check("cl three times in a row copies the same output", a == b == c == "keep-me", f"{a!r} {b!r} {c!r}")
+case("no output -> Nothing to copy!, clipboard untouched", ["$quiet = 1"], None, message="Nothing to copy!")
+case("output is found again after an empty command", ["/bin/echo back"], "back")
+got = case("cl -PassThru also copies", ["/bin/echo pt"], "pt")
+run("$r = cl -PassThru")
+run('"r=[$r]"')
+got, _ = cl()
+check("cl -PassThru returns the text; a line that only *contains* cl is a normal command", got == "r=[pt]", repr(got))
+
+# --- prompts that draw with Write-Host (themes) -----------------------------------
+run('function prompt { $q = $?; Write-Host "@me [$q] ~" -ForegroundColor Cyan; Write-Host "extra " -NoNewline; "PS> " }')
+case("themed prompt: its text is not copied", ["/bin/echo themed"], "themed")
+case("themed prompt: PowerShell output", ["Get-Location"], f"Path\n----\n{WORK}")
+run("Get-Item /nope")
+check("themed prompt still sees $? of the user's command", "@me [False] ~" in screen().rstrip().split("\n")[-2], screen()[-300:])
+run("/bin/echo ok")
+check("themed prompt sees $? = True after success", "@me [True] ~" in screen().rstrip().split("\n")[-2], screen()[-300:])
+case("themed prompt: errors", ["Get-Item /nope"], "Get-Item: Cannot find path '/nope' because it does not exist.")
+run('function prompt { "PS> " }')
+run("/bin/echo plain-again")
+
+# --- pasted / very fast input ----------------------------------------------------
+run("/bin/echo fast1\n/bin/echo fast2\n/bin/echo fast3")
+got, _ = cl()
+check("three commands sent back-to-back -> last one", got == "fast3", repr(got))
+
+# --- recovery ------------------------------------------------------------------
+run("Stop-Transcript | Out-Null")     # kills our private transcript
+run("/bin/echo lost")                 # not recorded; the hook notices on the next line
+run("/bin/echo recovered")
+got, _ = cl()
+check("recovers after the user runs Stop-Transcript", got == "recovered", repr(got))
+
+# --- `all` and history ----------------------------------------------------------
+def tail(n=6):
+    return "\n".join([l for l in screen().split("\n") if l.strip()][-n:])
+
+run("Clear-ClipboardOutputHistory")
+got, msg = cl()
+check("after Clear-ClipboardOutputHistory there is nothing to copy", got is None and msg == "Nothing to copy!", f"{got!r} {msg!r}")
+got, msg = cl("cl all")
+check("`cl all` on an empty history -> Nothing to copy!", got is None and msg == "Nothing to copy!", f"{got!r} {msg!r}")
+
+run("/bin/echo one"); run("$q = 5"); run("Get-Location")
+last, _ = cl()
+ALL = f"PS> /bin/echo one\none\n\nPS> $q = 5\n\nPS> Get-Location\nPath\n----\n{WORK}"
+got, msg = cl("cl all")
+check("`cl all` copies every command in order, with boundaries", got == ALL and msg == "Copied!", f"{got!r} {msg!r}")
+check("`cl all` reports how much it copied", "(3 commands, 9 lines)" in tail(), tail())
+got2, _ = cl("cl all")
+check("`cl all` twice is identical (clipboard commands are never part of history)", got2 == ALL, repr(got2))
+got, _ = cl()
+check("`cl` after `cl all` is still the last command only", got == last == f"Path\n----\n{WORK}", repr(got))
+got, _ = cl("cl all -NoCommand")
+check("`cl all -NoCommand` is outputs only", got == f"one\n\nPath\n----\n{WORK}", repr(got))
+run("1..2 |\n  ForEach-Object { \"m$_\" }")
+got, _ = cl("cl all")
+check("`cl all` shows multi-line commands with >> continuation",
+      got is not None and got.endswith("PS> 1..2 |\n>>   ForEach-Object { \"m$_\" }\nm1\nm2"), repr(got))
+run("cl bogus", wait=True)
+check("unknown argument is rejected, not silently treated as `last`", "bogus" in tail(8) and "Copied!" not in tail(3), tail(8))
+
+run("Clear-ClipboardOutputHistory")
+run("$ClipLast.HistoryLimit = 2")
+run("/bin/echo a"); run("/bin/echo b"); run("/bin/echo c")
+got, msg = cl("cl all")
+check("history limit: only the newest N commands are kept",
+      got == "PS> /bin/echo b\nb\n\nPS> /bin/echo c\nc", repr(got))
+check("history limit: the drop is announced, never silent",
+      "2 older commands not included" in tail() and "last 2" in tail(), tail())
+run("$ClipLast.HistoryLimit = 100")
+run("Clear-ClipboardOutputHistory")
+
+# --- choosing the command name ----------------------------------------------------
+run("Set-ClipboardOutputCommand -Name 9bad")
+check("rename: invalid name is refused", "cannot be used as a command name" in tail(8), tail(8))
+run("Set-ClipboardOutputCommand -Name if")
+check("rename: keyword is refused", "is a PowerShell keyword" in tail(8), tail(8))
+run("Set-ClipboardOutputCommand -Name gci")
+check("rename: existing alias is a conflict", "already in use (alias for Get-ChildItem)" in tail(8).replace("\n", " ").replace("  ", " "), tail(8))
+run("Set-ClipboardOutputCommand -Name ls")
+check("rename: existing program is a conflict", "already in use" in tail(8) and "program" in tail(8), tail(8))
+run("Get-ClipboardOutputCommand")
+check("rename: failed attempts change nothing", tail(2).split("\n")[0].strip() == "cl", tail(3))
+
+run("Set-ClipboardOutputCommand -Name copyout")
+check("rename: confirmation", "Clipboard command: cl -> copyout" in tail(3), tail(3))
+run("/bin/echo renamed")
+got, msg = cl("copyout")
+check("rename: new name works immediately", got == "renamed" and msg == "Copied!", f"{got!r} {msg!r}")
+got, msg = cl("copyout all")
+check("rename: `copyout all` works", got is not None and got.endswith("PS> /bin/echo renamed\nrenamed"), repr(got))
+run("cl")
+check("rename: old name is gone", "is not recognized" in tail(8), tail(8))
+
+run("exit", wait=False); time.sleep(1); start()
+run("Get-ClipboardOutputCommand")
+check("rename: persists into a new session", tail(2).split("\n")[0].strip() == "copyout", tail(3))
+run("/bin/echo persisted")
+got, msg = cl("copyout")
+check("rename: new session copies with the chosen name", got == "persisted", repr(got))
+run("Set-ClipboardOutputCommand cl")
+run("/bin/echo back-to-cl")
+got, _ = cl()
+check("rename: switching back to cl", got == "back-to-cl", repr(got))
+
+# --- known limitation, asserted so it stays documented ----------------------------
+run("'x','y' | cat")
+got, msg = cl()
+check("LIMITATION (non-Windows): a native program that ends a pipeline writes straight to the terminal",
+      got is None and "Nothing to copy!" in "\n".join(screen().rstrip().split("\n")[-4:]), f"{got!r} {msg!r}")
+run("bash -c 'echo visible; echo hidden >&2' 2>$null")
+got, msg = cl()
+check("LIMITATION: native stdout with only `2>` redirected bypasses PowerShell (stdout is not captured)",
+      got is not None and "visible" not in got, f"{got!r} {msg!r}")
+
+# --- terminal-mode decisions (what Windows would run attached to the console) -----
+decide = {
+    "vim notes.txt": True, "node": True, "node -v": False, "python": True, "python script.py": False,
+    "git status": False, "git commit": True, "git add -p": True, "git log --oneline": False,
+    "ssh host": True, "live npm install": True, "npm list": False, "npm init": True,
+    "docker run -it ubuntu": True, "docker ps": False, "Get-Process": False, "ipconfig": False,
+    "less file.txt": True, "git diff | less": True, "winget upgrade": True,
+}
+bad = []
+for line, want in decide.items():
+    run(f"(& (Get-Module ClipLast) {{ Get-ClLineInfo $args[0] }} '{line}').Tty")
+    lines = [l for l in screen().split("\n") if l.strip()]
+    if lines[-2].strip() != str(want):
+        bad.append(f"{line!r}: wanted {want}, got {lines[-2].strip()}")
+check("Auto mode picks console-attached execution for interactive programs only", not bad, "\n".join(bad))
+
+run("exit", wait=False)
+failed = [n for n, ok in results if not ok]
+print(f"\n{len(results) - len(failed)}/{len(results)} passed")
+sys.exit(1 if failed else 0)

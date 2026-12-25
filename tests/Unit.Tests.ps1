@@ -27,7 +27,7 @@ $m = Get-Module ClipOut
 
 It 'module loads in a non-interactive session without activating' { -not (Get-ClState).Active }
 It 'manifest exports exactly the public commands' {
-    Eq ((Get-Command -Module ClipOut).Name | Sort-Object | Join-String -Separator ',') 'Clear-ClipboardOutputHistory,Copy-LastOutput,Get-ClipboardOutputCommand,Get-ClipOutKey,Get-ClState,Invoke-ClipOutSetup,live,Set-ClEngine,Set-ClipboardOutputCommand,Set-ClipOutKey,Set-ClMode'
+    Eq ((Get-Command -Module ClipOut).Name | Sort-Object | Join-String -Separator ',') 'Clear-ClipboardOutputHistory,Copy-LastOutput,Get-ClipboardOutputCommand,Get-ClipOutKey,Get-ClipOutVariable,Get-ClState,Invoke-ClipOutSetup,live,Set-ClEngine,Set-ClipboardOutputCommand,Set-ClipOutKey,Set-ClipOutVariable,Set-ClMode'
 }
 It 'default command is cot and is an alias for Copy-LastOutput' {
     (Eq (Get-ClipboardOutputCommand) 'cot') -and (Eq (Get-Alias cot).Definition 'Copy-LastOutput') -and -not (Get-Alias cl -ErrorAction Ignore)
@@ -96,6 +96,45 @@ It 'a settings file with broken shortcut values falls back to the defaults' {
     $out = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; ((Get-ClipOutKey).Key -join ',')"
     Remove-Item (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json')
     Eq "$out" 'Alt+c,Alt+o'
+}
+
+# --- the last output as a variable (settings only; reading it is covered by tests/e2e_tmux.py) ------
+foreach ($bad in '', ' ', '9x', 'a b', 'a-b', 'x.y', ('v' * 33), '_', 'PID', 'Error', 'args', 'true', 'ClipOut') {
+    It "variable name is refused: [$bad]" { [bool](& $m { Test-ClVariableName $args[0] } $bad) }
+}
+foreach ($good in '__', 'out', 'last_output', '_x', 'Out2') {
+    It "variable name is accepted: [$good]" { -not (& $m { Test-ClVariableName $args[0] } $good) }
+}
+It 'the variable defaults to $__, switched on; in a session without a prompt it is not created' {
+    $v = Get-ClipOutVariable
+    (Eq $v.Variable '$__') -and -not $v.Active -and ($v.Note -match 'not active') -and -not (Get-Variable -Name __ -Scope Global -ErrorAction Ignore)
+}
+It 'Set-ClipOutVariable stores the name, with or without the $' {
+    $null = Set-ClipOutVariable -Name '$out'
+    $saved = (Get-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') -Raw | ConvertFrom-Json).Variable
+    (Eq "$($saved.Enabled),$($saved.Name)" 'True,out') -and (Eq (Get-ClipOutVariable).Variable '$out')
+}
+It 'Set-ClipOutVariable refuses a bad name and changes nothing' {
+    $err = try { Set-ClipOutVariable -Name 'PSItem'; '' } catch { $_.Exception.Message }
+    ($err -match 'belongs to PowerShell') -and (Eq (Get-ClipOutVariable).Variable '$out')
+}
+It 'Set-ClipOutVariable -Disable is remembered, and a new session reads it back' {
+    $null = Set-ClipOutVariable -Disable
+    $out = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; `$v = Get-ClipOutVariable; `$v.Variable + '/' + `$v.Note"
+    Eq "$out" '$out/the variable is switched off'
+}
+It 'Set-ClipOutVariable -Default restores $__' {
+    $null = Set-ClipOutVariable -Default
+    (Eq (Get-ClipOutVariable).Variable '$__') -and (& $m { $script:Config.Variable.Enabled })
+}
+It 'a settings file with a broken variable entry falls back to $__' {
+    Set-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') '{ "Variable": { "Enabled": "no", "Name": "$(calc)" } }'
+    $out = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; (Get-ClipOutVariable).Variable"
+    Remove-Item (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json')
+    Eq "$out" '$__'
+}
+It 'the helper has the lazy variable type, and the engine internals it needs exist' {
+    & $m { Import-ClNative; [bool]('ClipOut.LazyVariable' -as [type]) -and [bool](Get-ClGlobalState) }
 }
 
 # --- which lines need the real console ---------------------------------------------

@@ -140,9 +140,11 @@ $script:ClUninstallOk = & {
         foreach ($f in Get-ChildItem -LiteralPath $dataDir -File -Force) {
             if ($f.Name -match '^session-(\d+)\.log$' -and [int]$Matches[1] -ne $PID -and
                 (Get-Process -Id ([int]$Matches[1]) -ErrorAction Ignore)) { $left++; continue }
+            # an open window (this one included) still reads its error-view file whenever it imports a module
+            if ($f.Name -match '^ErrorView-(\d+)\.format\.ps1xml$' -and (Get-Process -Id ([int]$Matches[1]) -ErrorAction Ignore)) { $left++; continue }
             try { Remove-Item -LiteralPath $f.FullName -Force } catch { $left++ }
         }
-        if ($left) { Say "  $left transcript file(s) are in use by open PowerShell windows: delete $dataDir after closing them." Yellow }
+        if ($left) { Say "  $left file(s) are in use by open PowerShell windows: delete $dataDir after closing them." Yellow }
         else { Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction Ignore; Say '  Session transcripts removed.' }
     }
 

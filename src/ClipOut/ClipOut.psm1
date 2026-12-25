@@ -7,6 +7,7 @@
 #   Capture.ps1   line hook, prompt hook, and the transcript engine (fallback)
 #   Output.ps1    turning a slice of the transcript into clean text
 #   Commands.ps1  the public commands
+#   Variable.ps1  the last output as a variable ($__)
 #   Setup.ps1     the questions of `cot config` and of the installer
 
 Set-StrictMode -Version 3.0
@@ -29,6 +30,8 @@ $script:Cl = [ordered]@{
     Shadowed     = $null     # definition of an alias we replaced with -Force
     Keys         = @()       # shortcuts bound in this session: @{ Scope; Chord }
     KeyNotes     = @{}       # why a shortcut was not bound
+    VarName      = $null     # the variable we created in the global scope
+    VarNote      = ''        # why it was not created
     KeyWatch     = @()       # the keys we want, checked before each line is read
     KeyState     = ''        # what those keys ran when we last bound them
 }
@@ -36,6 +39,7 @@ $script:Cl = [ordered]@{
 # Errors the session actually displayed since the last accepted line (see Output.ps1).
 $global:__ClErrorSink = $null
 
+. (Join-Path $PSScriptRoot 'Variable.ps1')
 . (Join-Path $PSScriptRoot 'Config.ps1')
 . (Join-Path $PSScriptRoot 'Pty.ps1')
 . (Join-Path $PSScriptRoot 'Capture.ps1')
@@ -106,6 +110,7 @@ $global:ClipOut = [ordered]@{
 $ExecutionContext.SessionState.Module.OnRemove = {
     try { Set-ClNativeCapture $false } catch { }
     try { Unregister-ClKeys } catch { }
+    try { Unregister-ClVariable } catch { }
     $hook = Get-Alias -Name PSConsoleHostReadLine -Scope Global -ErrorAction Ignore
     if ($hook -and $hook.Definition -eq '__ClipOutReadLine') { Remove-Item -LiteralPath Alias:\PSConsoleHostReadLine -Force -ErrorAction Ignore }
     Remove-Item -LiteralPath function:\__ClipOutReadLine -Force -ErrorAction Ignore

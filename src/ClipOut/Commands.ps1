@@ -274,6 +274,7 @@ function Get-ClState {
         Active       = $script:Cl.Active
         Version      = "$($ExecutionContext.SessionState.Module.Version)"
         Command      = $script:Cl.CommandName
+        Variable     = $(if ($script:Cl.VarName) { '$' + $script:Cl.VarName } else { '' })
         Engine       = $script:Cl.Engine
         Markers      = $script:Cl.Markers
         Mode         = $global:ClipOut.Mode

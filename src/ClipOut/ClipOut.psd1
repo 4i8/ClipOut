@@ -1,6 +1,6 @@
 @{
     RootModule           = 'ClipOut.psm1'
-    ModuleVersion        = '0.5.1'
+    ModuleVersion        = '0.5.3'
     GUID                 = 'c1627582-8821-4663-8636-0b3dbfe8bddd'
     Author               = 'Arth'
     Copyright            = '(c) 2026 ClipOut contributors. Licensed under the Apache License, Version 2.0.'
@@ -17,6 +17,8 @@
         'Set-ClipOutKey'
         'Get-ClipOutKey'
         'Invoke-ClipOutSetup'
+        'Set-ClipOutVariable'
+        'Get-ClipOutVariable'
         'Get-ClState'
         'live'
     )

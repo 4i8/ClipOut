@@ -3,6 +3,21 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.3] - 2026-12-26
+
+### Added
+- **`$__`**: the last output as a variable, as lines of text (the text `cot` copies), worked out when it is read. `npm run build`, then `$__ | Select-String error`. It is text, not the objects a command emitted. Suggested in the r/PowerShell thread, after the HistoryPx module.
+- `Set-ClipOutVariable -Name <name>`, `-Disable`, `-Enable`, `-Default` and `Get-ClipOutVariable`. A name PowerShell uses is refused; a variable of yours is not taken without `-Force`.
+- `cot config` and the installer ask a third question, about the variable. Installer option `-Variable`.
+
+### Fixed
+- Windows, terminal recorder: the copy (and `$__`) could stop after the first lines of a longer output, or start with the command line itself and lose a blank line. The pseudoconsole delivers what is drawn a few milliseconds late but passed ClipOut's marks through at once, so a mark could overtake text that belonged before it. Both marks now wait until what was drawn has arrived (about 40 ms after Enter and 40 ms before the prompt, on Windows only).
+
+## [0.5.2] - 2026-12-26
+
+### Fixed
+- Transcript engine (also the window that ran the installer): any module that ships format files, for example `Microsoft.PowerShell.PSResourceGet`, failed to load afterwards with "Could not find file ...\ErrorView-<pid>.format.ps1xml". ClipOut registered that file and then deleted it, and PowerShell re-reads every registered format file on such an import. The file now stays until its window is closed; a later session and the uninstaller remove it once the process is gone.
+
 ## [0.5.1] - 2026-12-26
 
 ### Added

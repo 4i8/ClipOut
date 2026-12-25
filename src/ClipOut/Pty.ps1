@@ -178,21 +178,36 @@ function Read-ClBytes([long]$Start, [long]$End) {
     } finally { $fs.Dispose() }
 }
 
-function Write-ClMark([string]$Kind, [int]$Seq) {
-    # Drops a boundary mark into the terminal stream and returns the log length to use
-    # when the mark itself did not make it into the log.
-    [Console]::Out.Write("`e]$($script:ClOsc);$Kind;$($script:ClTag);$Seq`a")
-    [Console]::Out.Flush()
-    if ($script:Cl.Markers) { return (Get-ClLength) }
-    # no marks in the log: wait until the pseudo-terminal has delivered what was displayed
+# Windows' pseudoconsole repaints what programs write in frames, a few milliseconds
+# behind them, but hands our marks through at once. An end mark written the moment a
+# command ends would overtake the tail of its output, and the copy would stop short; a
+# start mark written the moment Enter is pressed would overtake the last repaint of the
+# command line, which would then head the copy and shift the rows under it. So both
+# marks wait until the log has stopped growing. `script` on Linux and macOS passes the
+# stream through in order and needs no wait.
+$script:ClSettleMarks = [bool]($IsWindows -or $env:CLIPOUT_SETTLE)
+
+function Wait-ClQuiet {
+    # Returns the log length once nothing has arrived for two polls in a row.
     $len = Get-ClLength
     $stable = 0
     for ($i = 0; $i -lt 25 -and $stable -lt 2; $i++) {
-        [Threading.Thread]::Sleep(15)
+        [Threading.Thread]::Sleep(20)
         $next = Get-ClLength
         if ($next -eq $len) { $stable++ } else { $stable = 0; $len = $next }
     }
     $len
+}
+
+function Write-ClMark([string]$Kind, [int]$Seq) {
+    # Drops a boundary mark into the terminal stream and returns the log length to use
+    # when the mark itself did not make it into the log.
+    if ($script:ClSettleMarks -and $Kind -ne 'H') { [void](Wait-ClQuiet) }
+    [Console]::Out.Write("`e]$($script:ClOsc);$Kind;$($script:ClTag);$Seq`a")
+    [Console]::Out.Flush()
+    if ($script:Cl.Markers) { return (Get-ClLength) }
+    # no marks in the log: wait until the pseudo-terminal has delivered what was displayed
+    Wait-ClQuiet
 }
 
 function Invoke-ClPtyAccept([string]$Line) {

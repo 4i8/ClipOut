@@ -17,8 +17,8 @@
       3. copies them to your user module folder (replacing an older ClipOut),
       4. puts one marked block at the top of your PowerShell profile (moving an existing
          ClipOut entry there); nothing else in the profile is changed,
-      5. on a first install in a terminal, asks two questions: the name of the command
-         and the keyboard shortcuts. Enter accepts what is shown.
+      5. on a first install in a terminal, asks three questions: the name of the command,
+         the keyboard shortcuts and the last-output variable. Enter accepts what is shown.
 
     Running it again updates the module and leaves the profile and your settings alone.
     An installation of ClipLast (the project's earlier name) is replaced.
@@ -29,6 +29,9 @@
 .PARAMETER Shortcuts
     "Default" (Alt+C copies the last output, Alt+O copies everything), "None", or two
     keys such as "Ctrl+g,Alt+g" (last output first). Giving it skips that question.
+.PARAMETER Variable
+    Name of the variable that holds the last output, without the $ (default "__", that is
+    $__), "Default", or "None" for no variable. Giving it skips that question.
 .PARAMETER Yes
     Ask nothing; use the defaults or the values given.
 .PARAMETER Configure
@@ -52,6 +55,7 @@
 param(
     [string]$CommandName = $env:CLIPOUT_COMMAND,
     [string]$Shortcuts = $env:CLIPOUT_SHORTCUTS,
+    [string]$Variable = $env:CLIPOUT_VARIABLE,
     [switch]$Yes,
     [switch]$Configure,
     [string]$Repository = $(if ($env:CLIPOUT_REPOSITORY) { $env:CLIPOUT_REPOSITORY } else { '4i8/ClipOut' }),
@@ -66,7 +70,7 @@ param(
 $script:ClInstallOk = & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $moduleFiles = @('ClipOut.psd1', 'ClipOut.psm1', 'Config.ps1', 'Pty.ps1', 'Capture.ps1', 'Output.ps1', 'Commands.ps1', 'Setup.ps1', 'ClipOut.Native.cs')
+    $moduleFiles = @('ClipOut.psd1', 'ClipOut.psm1', 'Config.ps1', 'Pty.ps1', 'Capture.ps1', 'Output.ps1', 'Commands.ps1', 'Variable.ps1', 'Setup.ps1', 'ClipOut.Native.cs')
     $beginMark = '# >>> ClipOut >>>'
     $endMark = '# <<< ClipOut <<<'
 
@@ -330,8 +334,18 @@ $script:ClInstallOk = & {
         }
     }
     catch { Write-Host "  The shortcuts were left as they are: $($_.Exception.Message)" -ForegroundColor Yellow }
-    if ($wizard -and (-not $CommandName -or -not $Shortcuts)) {
-        Invoke-ClipOutSetup -SkipName:([bool]$CommandName) -SkipShortcuts:([bool]$Shortcuts) -Quiet
+    try {
+        if ($Variable -and $module) {
+            switch -Regex ($Variable.Trim()) {
+                '^(default|on)$' { Set-ClipOutVariable -Default | Out-Null; break }
+                '^(none|off|no|disable|disabled)$' { Set-ClipOutVariable -Disable | Out-Null; break }
+                default { Set-ClipOutVariable -Name $Variable | Out-Null }
+            }
+        }
+    }
+    catch { Write-Host "  The variable was left as it is: $($_.Exception.Message)" -ForegroundColor Yellow }
+    if ($wizard -and (-not $CommandName -or -not $Shortcuts -or -not $Variable)) {
+        Invoke-ClipOutSetup -SkipName:([bool]$CommandName) -SkipShortcuts:([bool]$Shortcuts) -SkipVariable:([bool]$Variable) -Quiet
     }
     $name = try { Get-ClipboardOutputCommand } catch { 'cot' }
 
@@ -348,7 +362,12 @@ $script:ClInstallOk = & {
     else { Say "  Open a new PowerShell window, run a command, then type: $name" }
     if ($ready -and $engine -ne 'Pty') { Say '  New windows run inside the terminal recorder; this window uses the transcript engine until you close it.' }
     Say "  Everything so far: $name all"
-    if ($module) { Show-Shortcuts }
+    if ($module) {
+        Show-Shortcuts
+        $var = try { Get-ClipOutVariable } catch { $null }
+        if ($var -and (& $module { $script:Config.Variable.Enabled })) { Say "  Variable: $($var.Variable) holds the last output as lines of text." }
+        elseif ($var) { Say '  The last-output variable is off. Turn it on with: Set-ClipOutVariable -Default' }
+    }
     Say "  Change the name or the keys later: $name config"
     return $true
 }

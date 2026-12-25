@@ -101,10 +101,11 @@ function Read-ClChord([string]$Label, [string]$Default, [string]$Taken, [hashtab
 function Invoke-ClipOutSetup {
     <#
     .SYNOPSIS
-        Asks for the name of the clipboard command and the keyboard shortcuts, and saves the answers.
+        Asks for the command name, the keyboard shortcuts and the last-output variable, and saves the answers.
     .DESCRIPTION
-        Two questions, answered in the terminal: the command name (filled in, editable) and
-        the shortcuts (use the defaults, press your own keys, or none). Enter accepts what
+        Three questions, answered in the terminal: the command name (filled in, editable),
+        the shortcuts (use the defaults, press your own keys, or none) and the variable
+        that holds the last output ($__, another name, or none). Enter accepts what
         is shown. The same as `cot config`. The answers apply at once and to new sessions.
     .EXAMPLE
         cot config
@@ -115,6 +116,8 @@ function Invoke-ClipOutSetup {
         [switch]$SkipName,
         # Do not ask about the shortcuts.
         [switch]$SkipShortcuts,
+        # Do not ask about the variable.
+        [switch]$SkipVariable,
         # Do not report keys that could not be bound.
         [switch]$Quiet
     )
@@ -154,6 +157,28 @@ function Invoke-ClipOutSetup {
                 $suggest = if ($keyLast -cne $defaults.All) { $defaults.All } else { $defaults.Last }
                 $keyAll = Read-ClChord 'Copy everything' $suggest $keyLast $bound
                 Set-ClipOutKey -Last $keyLast -All $keyAll | Out-Null
+            }
+        }
+        if (-not $SkipVariable) {
+            $std = $script:ClVarDefaults.Name
+            $choice = Read-ClChoice 'Last output as a variable' @(
+                @{ Text = "Use `$$std"; Hint = "`$$std | Select-String error"; Short = "`$$std" }
+                @{ Text = 'Another name'; Hint = ''; Short = 'another name' }
+                @{ Text = 'No variable'; Hint = 'only the clipboard'; Short = 'none' }
+            )
+            if ($choice -eq 0) { Set-ClipOutVariable -Default | Out-Null }
+            elseif ($choice -eq 2) { Set-ClipOutVariable -Disable | Out-Null }
+            else {
+                $start = if ($script:Config.Variable.Name -ne $std) { $script:Config.Variable.Name } else { 'out' }
+                $picked = Read-ClAnswer 'Variable name, without the $' $start {
+                    param($value)
+                    $problem = Test-ClVariableName $value
+                    if ($problem) { return $problem }
+                    $state = Get-ClGlobalState
+                    $old = if ($state -and $script:Cl.Active -and $value -ne $script:Cl.VarName) { $state.PSVariable.Get($value) }
+                    if ($old -and $old.GetType().FullName -ne 'ClipOut.LazyVariable') { return "`$$value already exists in this session. Pick another name." }
+                }
+                Set-ClipOutVariable -Name $picked | Out-Null
             }
         }
         Write-Host ''

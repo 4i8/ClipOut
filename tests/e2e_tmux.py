@@ -24,6 +24,7 @@ SESSION = "cltest"
 open(os.path.join(WORK, "profile.ps1"), "w").write(textwrap.dedent(f"""
     function prompt {{ "PS> " }}
     $env:CLIPOUT_CONFIG_DIR = '{WORK}/config'
+    $env:CLIPOUT_SETTLE = "{os.environ.get("CLIPOUT_SETTLE", "")}"
     $env:CLIPOUT_ENGINE = '{"Pty" if PTY else "Transcript"}'
     function global:Set-Clipboard {{ param($Value) [IO.File]::WriteAllText('{CLIP}', ($Value -join "`n")) }}
     Set-Location '{WORK}'
@@ -344,6 +345,64 @@ if PTY:
     check("a nested non-interactive pwsh is just another program", got == "from a nested pwsh", repr(got))
     case("output taller than the window (300 lines) with colours", ["1..300 | ForEach-Object { \"$($PSStyle.Foreground.Green)row $_$($PSStyle.Reset)\" }"],
          "\n".join(f"row {i}" for i in range(1, 301)))
+
+# --- the last output as a variable ---------------------------------------------------------------
+run("/bin/sh -c 'echo alpha; echo beta error; echo gamma'")
+run("$__ | Select-String error | ForEach-Object { 'found ' + $_.Line }")
+got, _ = cl()
+check("$__ holds the last output as lines, usable in a pipeline", got == "found beta error", repr(got))
+run("/bin/sh -c 'echo one; echo two; echo three'")
+run("'' + $__.Count + ' ' + $__[2]")
+got, _ = cl()
+check("$__ is an array of lines for several lines", got == "3 three", repr(got))
+run("/bin/echo solo")
+run("$__.GetType().Name + ':' + $__")
+got, _ = cl()
+check("$__ is a plain string for one line", got == "String:solo", repr(got))
+run("Get-Date | Out-Null")
+run("'[' + $__ + ']' + ($null -eq $__)")
+got, _ = cl()
+check("$__ is $null after a command that printed nothing", got == "[]True", repr(got))
+run("/bin/echo keep")
+run("$__ = 'mine'; $__")
+got, _ = cl()
+check("assigning to $__ does not stick", got == "keep", repr(got))
+run("/bin/echo same")
+cl(); cl()
+run("'still ' + $__")
+got, _ = cl()
+check("the clipboard command does not change $__", got == "still same", repr(got))
+run("Set-ClipOutVariable -Name lastout | Out-Null")
+run("/bin/echo renamed")
+run("'<' + $lastout + '> <' + $__ + '>'")
+got, _ = cl()
+check("the variable can be renamed; the old name is released", got == "<renamed> <>", repr(got))
+run("$global:mine = 7")
+run("try { Set-ClipOutVariable -Name mine } catch { $_.Exception.Message }")
+got, _ = cl()
+check("a variable of the user's is not taken", got is not None and "$mine already exists in this session" in got, repr(got))
+run("'' + $mine + ' ' + (Get-ClipOutVariable).Variable")
+got, _ = cl()
+check("...and stays as it was, as does the setting", got == "7 $lastout", repr(got))
+run("try { Set-ClipOutVariable -Name PID } catch { $_.Exception.Message }")
+got, _ = cl()
+check("a name PowerShell uses is refused", got == "$PID belongs to PowerShell.", repr(got))
+run("Set-ClipOutVariable -Disable | Out-Null")
+run("/bin/echo off")
+run("'<' + $lastout + '>' + (Get-ClipOutVariable).Note")
+got, _ = cl()
+check("the variable can be switched off", got == "<>the variable is switched off", repr(got))
+run("Set-ClipOutVariable -Default | Out-Null")
+run("/bin/echo back")
+run("'<' + $__ + '>'")
+got, _ = cl()
+check("-Default brings $__ back", got == "<back>", repr(got))
+run("Remove-Item variable:mine; Clear-ClipboardOutputHistory")
+
+# --- modules loaded later -------------------------------------------------------------------
+run("Update-FormatData; Import-Module Microsoft.PowerShell.PSResourceGet -Force; 'formats ' + [bool](Get-Command Publish-PSResource)")
+got, _ = cl()
+check("a module with format files of its own still loads after ClipOut (PowerShell re-reads every format file)", got == "formats True", repr(got))
 
 # --- keyboard shortcuts ---------------------------------------------------------------
 def press(key, settle=0.8):

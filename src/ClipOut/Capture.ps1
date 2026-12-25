@@ -361,8 +361,8 @@ function Initialize-ClipOut {
     [void][IO.Directory]::CreateDirectory($root)
 
     # remove recordings of sessions that no longer exist
-    foreach ($f in [IO.Directory]::GetFiles($root, '*.log')) {
-        if ([IO.Path]::GetFileName($f) -match '^(?:session|pty)-(\d+)\.log$') {
+    foreach ($f in @([IO.Directory]::GetFiles($root, '*.log')) + @([IO.Directory]::GetFiles($root, 'ErrorView-*.format.ps1xml'))) {
+        if ([IO.Path]::GetFileName($f) -match '^(?:session|pty|ErrorView)-(\d+)\.(?:log|format\.ps1xml)$') {
             $alive = $false
             try { $alive = (Get-Process -Id ([int]$Matches[1]) -ErrorAction Stop).ProcessName -match 'pwsh|powershell' } catch { }
             if (-not $alive) { try { [IO.File]::Delete($f) } catch { } }
@@ -380,6 +380,7 @@ function Initialize-ClipOut {
             Install-ClPrompt
             $script:Cl.Active = $true
             Register-ClKeys
+            Register-ClVariable
             Show-ClWelcome
             return
         }
@@ -418,7 +419,9 @@ function Initialize-ClipOut {
         [void]$eb.AppendChild($sb); [void]$item.AppendChild($eb)
         $xml.Save($fmt)
         Update-FormatData -PrependPath $fmt
-        try { [IO.File]::Delete($fmt) } catch { }
+        # The file stays for as long as this process lives: PowerShell re-reads every
+        # registered format file whenever a module with formats of its own is imported,
+        # and fails that import if one is missing. A later session removes it.
     } catch { }
     $global:__ClErrorSink = [System.Collections.Generic.List[object]]::new()
 
@@ -431,6 +434,7 @@ function Initialize-ClipOut {
     Set-ClNativeCapture ($global:ClipOut.Mode -ne 'Tty')
     $script:Cl.Active = $true
     Register-ClKeys
+    Register-ClVariable
     Show-ClWelcome
 }
 

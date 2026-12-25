@@ -201,6 +201,16 @@ It 'install with invalid -Shortcuts still installs, warns, keeps the keys' {
 }
 $r = Install @('-Yes', '-Configure')
 It '-Yes never asks, even with -Configure' { $r.Code -eq 0 -and $r.Out -notmatch 'Command name' }
+$r = Install @('-Variable', 'out')
+It 'install -Variable sets the name' { $r.Code -eq 0 -and $r.Out -match 'Variable: \$out holds the last output' -and (Session '(Get-ClipOutVariable).Variable') -ceq '$out' }
+$r = Install
+It 'updating keeps the chosen variable' { $r.Code -eq 0 -and (Session '(Get-ClipOutVariable).Variable') -ceq '$out' }
+$r = Install @('-Variable', 'None')
+It 'install -Variable None switches it off' { $r.Code -eq 0 -and $r.Out -match 'The last-output variable is off' -and (Session '(Get-ClipOutVariable).Note') -match 'switched off' }
+$r = Install @('-Variable', 'Default')
+It 'install -Variable Default restores $__' { $r.Code -eq 0 -and (Session '(Get-ClipOutVariable).Variable') -ceq '$__' }
+$r = Install @('-Variable', 'PID')
+It 'install with an invalid -Variable still installs, warns, keeps the variable' { $r.Code -eq 0 -and $r.Out -match 'The variable was left as it is' -and (Session '(Get-ClipOutVariable).Variable') -ceq '$__' }
 $null = Uninstall
 
 # --- 7c. replacing ClipLast, the earlier name -------------------------------------------------------------------

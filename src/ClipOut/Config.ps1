@@ -27,6 +27,7 @@ function Get-ClDataDir {
 function Read-ClConfig {
     $cfg = @{} + $script:ClDefaults
     $cfg.Keys = @{} + $script:ClKeyDefaults
+    $cfg.Variable = @{} + $script:ClVarDefaults
     $file = Join-Path (Get-ClConfigDir) 'config.json'
     if (-not (Test-Path -LiteralPath $file)) { return $cfg }
     try {
@@ -42,6 +43,11 @@ function Read-ClConfig {
                 foreach ($name in 'Last', 'All') {
                     if ($keys[$name] -is [string] -and $keys[$name] -match '^[A-Za-z0-9+ ]{1,24}$') { $cfg.Keys[$name] = $keys[$name] }
                 }
+            }
+            $var = $json['Variable']
+            if ($var -is [System.Collections.IDictionary]) {
+                if ($var['Enabled'] -is [bool]) { $cfg.Variable.Enabled = $var['Enabled'] }
+                if ($var['Name'] -is [string] -and -not (Test-ClVariableName $var['Name'])) { $cfg.Variable.Name = $var['Name'] }
             }
             $limit = 0
             if ([int]::TryParse([string]$json['HistoryLimit'], [ref]$limit) -and $limit -ge 1) {
@@ -60,6 +66,7 @@ function Save-ClConfig([hashtable]$Config) {
     $json = [ordered]@{
         CommandName = $Config.CommandName; HistoryLimit = $Config.HistoryLimit; Engine = $Config.Engine
         Keys = [ordered]@{ Enabled = [bool]$Config.Keys.Enabled; Last = $Config.Keys.Last; All = $Config.Keys.All }
+        Variable = [ordered]@{ Enabled = [bool]$Config.Variable.Enabled; Name = $Config.Variable.Name }
     } | ConvertTo-Json
     [IO.File]::WriteAllText((Join-Path $dir 'config.json'), $json + [Environment]::NewLine)
 }

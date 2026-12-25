@@ -1,13 +1,16 @@
 // Compiled once per machine (see Pty.ps1) and cached.
 //
 //   VtRenderer  turns a recorded terminal stream into the text a terminal would show.
+//   LazyVariable  the variable that holds the last output, worked out when read.
 //   ConPtyHost  Windows only: runs a child shell inside a pseudoconsole, relays
 //               keyboard and screen, and writes everything the child displays to a log.
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Management.Automation;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -15,6 +18,39 @@ using Microsoft.Win32.SafeHandles;
 
 namespace ClipOut
 {
+    /// <summary>
+    /// A variable whose value is worked out when it is read (the last output, as lines).
+    /// Assigning to it does nothing.
+    /// </summary>
+    public sealed class LazyVariable : PSVariable
+    {
+        private readonly ScriptBlock getter;
+
+        public LazyVariable(string name, ScriptBlock getter) : base(name, null, ScopedItemOptions.None)
+        {
+            this.getter = getter;
+            Description = "ClipOut: what the last command displayed, as lines of text";
+        }
+
+        public override object Value
+        {
+            get
+            {
+                try
+                {
+                    Collection<PSObject> r = getter.Invoke();
+                    if (r == null || r.Count == 0) return null;
+                    if (r.Count == 1) return r[0] == null ? null : r[0].BaseObject;
+                    object[] all = new object[r.Count];
+                    for (int i = 0; i < all.Length; i++) all[i] = r[i] == null ? null : r[i].BaseObject;
+                    return all;
+                }
+                catch { return null; }
+            }
+            set { }
+        }
+    }
+
     public static class VtRenderer
     {
         private sealed class Row

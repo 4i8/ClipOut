@@ -1,8 +1,10 @@
 # ClipOut
+
+**Copy the output of the command you just ran. No re-running, no piping, no mouse.**
+
 <p align="center">
   <img src="docs/demo.gif" alt="ClipOut demo" width="800">
 </p>
-**Copy the output of the command you just ran. No re-running, no piping, no mouse.**
 
 ```text
 PS> node -v
@@ -15,7 +17,7 @@ Copied!
 
 ClipOut is a PowerShell 7 module. It runs your shell inside a recorded terminal and gives you one command, `Copy-LastOutput`, that puts the output of the previous command on the clipboard. `cot` is its default alias; you can pick another. The command is not executed a second time, and you do not have to wrap it, pipe it or plan ahead.
 
-> **Status:** version 0.5.1. Every feature is covered by automated tests that run on Linux with PowerShell 7.4, 7.6 and 7.7. On Windows it has little mileage so far: one user has confirmed basic use, including the keyboard shortcuts and the installer's questions. Please run the bundled self-test on Windows (see [Testing](#testing)) and report what you see. If the recorder misbehaves, [switch engines](#engines) with one command.
+> **Status:** version 0.5.3. Every feature is covered by automated tests that run on Linux with PowerShell 7.4, 7.6 and 7.7. On Windows it has little mileage so far: one user has confirmed basic use, including the keyboard shortcuts and the installer's questions. Please run the bundled self-test on Windows (see [Testing](#testing)) and report what you see. If the recorder misbehaves, [switch engines](#engines) with one command.
 
 ClipOut was called **ClipLast** up to version 0.3.1. Installing ClipOut with the installer script replaces it and keeps your settings; see [Coming from ClipLast](#coming-from-cliplast).
 
@@ -43,6 +45,7 @@ ClipOut was called **ClipLast** up to version 0.3.1. Installing ClipOut with the
 - **No rules per program.** Your shell runs inside a recorded terminal, so `git`, `npm`, `vim`, `ssh`, `claude` and everything else talk to a real terminal: colours, progress bars, prompts and full-screen tools behave as usual.
 - **Never runs anything twice.** The text comes from the recording, not from a second execution.
 - **Two keys.** `Alt+C` copies the last output, `Alt+O` copies everything. Change them or switch them off; a key you already use is never taken.
+- **`$__`** holds the last output as text, for `$__ | Select-String error` without copying and pasting.
 - **`cot all`** copies everything captured in the session, in order, with each command line as a heading.
 - **A proper cmdlet name with an alias you choose.** The command is `Copy-LastOutput`; `cot` is only the default alias. Prefer `copyout` or `c`? One command, remembered across sessions.
 - **Leaves the session alone.** Exit codes, `$?`, pipelines, aliases, functions and scripts behave as before.
@@ -82,7 +85,7 @@ Then add this as the **first line** of your profile (`notepad $PROFILE`) and ope
 Import-Module ClipOut
 ```
 
-A Gallery install asks nothing: the command is `cot` and the shortcuts are `Alt+C` and `Alt+O`. To choose your own, run **`cot config`** in the new window.
+A Gallery install asks nothing: the command is `cot`, the shortcuts are `Alt+C` and `Alt+O`, and the last output is in `$__`. To choose your own, run **`cot config`** in the new window.
 
 It has to come first because the shell is re-hosted inside the terminal recorder at that line (see [How it works](#how-it-works)); anything above it would run twice. `using` statements and `#requires` may stay above it. Naming the repository avoids a harmless `Not Found` message from other registered repositories that are searched first.
 
@@ -103,7 +106,7 @@ It:
 3. copies them to your user module folder (`Documents\PowerShell\Modules\ClipOut` on Windows),
 4. puts one marked block at the top of your profile (an existing ClipOut entry is moved there),
 5. builds the recorder's helper and activates ClipOut in the current window,
-6. on a first install, asks two questions. Enter accepts what is shown:
+6. on a first install, asks three questions. Enter accepts what is shown:
 
 ```text
   ? Command name  cot  Enter to accept, or edit it
@@ -111,6 +114,10 @@ It:
   > Use Alt+C and Alt+O  last output / everything
     Choose my own keys
     No shortcuts  only the command
+  ? Last output as a variable  arrows to move, Enter to choose
+  > Use $__  $__ | Select-String error
+    Another name
+    No variable  only the clipboard
 ```
 
 The name is filled in and can be edited. "Choose my own keys" asks you to press the key for each of the two actions; "No shortcuts" asks nothing more. Updates ask nothing. When there is no terminal to ask in (a script, CI), the defaults or the options below are used.
@@ -121,6 +128,7 @@ Your profile is backed up to `<profile>.clipout-backup` before it is changed. No
 |---|---|
 | `-CommandName <name>` | Name of the clipboard alias (default `cot`); that question is skipped. Also `$env:CLIPOUT_COMMAND`. |
 | `-Shortcuts <value>` | `Default`, `None`, or two keys such as `'Ctrl+g,Alt+g'` (last output first); that question is skipped. Also `$env:CLIPOUT_SHORTCUTS`. |
+| `-Variable <value>` | Name of the last-output variable without the `$`, `Default` (`$__`) or `None`; that question is skipped. Also `$env:CLIPOUT_VARIABLE`. |
 | `-Yes` | Ask nothing. |
 | `-Configure` | Ask the questions again on an existing installation. |
 | `-NoProfile` | Install the module but do not edit the profile. |
@@ -249,6 +257,31 @@ Get-ClipOutKey                             # what is bound in this session, and 
 
 A shortcut needs `Ctrl` or `Alt` with a letter or a digit, or a function key. Letter case does not matter: `Alt+c` and `Alt+C` are the same shortcut, so it also works with Caps Lock on. ClipOut **never takes a key that already does something** in your session: it leaves that key alone and `Get-ClipOutKey` tells you. This matters in PSReadLine's Emacs mode (the default on Linux and macOS), where `Alt+C` already capitalises a word; there only `Alt+O` is bound until you pick another key. In Windows mode both defaults are free. A `Set-PSReadLineKeyHandler` of your own for the same key, placed after the ClipOut block in your profile, wins.
 
+### The last output as a variable
+
+`$__` holds what the last command displayed, as lines of text: the same text `cot` copies.
+
+```powershell
+npm run build
+$__ | Select-String error      # search it
+$__ > build.log                # save it
+$__.Count                      # how many lines
+```
+
+- It is **text, not objects**. After `Get-Process`, `$__` is the lines of the table you saw, not processes. For a native program such as `git` or `npm` there never were objects, and this is the output you could not get at before.
+- Several lines come as an array of strings, one line as a string, nothing as `$null`. In a string, `"$__"` joins the lines with spaces, as PowerShell does for any array; use `$__ -join "`n"` for the text as one piece.
+- It is worked out when you read it, so it costs nothing while you do not use it. Assigning to it has no effect.
+- `cot` and the shortcuts do not change it; a command line that uses `$__` is a command like any other, so afterwards `$__` holds what that line displayed.
+
+```powershell
+Set-ClipOutVariable -Name out      # $out instead of $__
+Set-ClipOutVariable -Disable       # no variable
+Set-ClipOutVariable -Default       # $__ again
+Get-ClipOutVariable                # the name, and whether it exists in this session
+```
+
+A name PowerShell uses itself (`$_`, `$PID`, `$Error`, ...) is refused. A variable of your own with that name is left alone unless you add `-Force`.
+
 ### Interactive programs
 
 Nothing special is needed. Editors, REPLs, `ssh`, AI assistants and other interactive tools run on a real terminal. After a full-screen program exits, `cot` copies whatever it left on the normal screen (usually nothing).
@@ -265,10 +298,13 @@ Nothing special is needed. Editors, REPLs, `ssh`, AI assistants and other intera
 | `cot -Raw` | Keep leading and trailing blank lines. |
 | `cot -PassThru` | Also return the copied text (`$text = cot -PassThru`). |
 | `Set-ClipboardOutputCommand -Name <name> [-Force]` | Rename the clipboard command, now and for future sessions. |
-| `cot config` (`Invoke-ClipOutSetup`) | Ask for the command name and the keyboard shortcuts, as the installer does. |
+| `cot config` (`Invoke-ClipOutSetup`) | Ask for the command name, the keyboard shortcuts and the variable, as the installer does. |
 | `Get-ClipboardOutputCommand` | Show the current name. |
 | `Set-ClipOutKey -Last <key> -All <key>`, `-Disable`, `-Enable`, `-Default` | Change, switch off or reset the [keyboard shortcuts](#keyboard-shortcuts). |
 | `Get-ClipOutKey` | Show the shortcuts and whether each is bound in this session. |
+| `$__` | The last output as lines of text (see [The last output as a variable](#the-last-output-as-a-variable)). |
+| `Set-ClipOutVariable -Name <name>`, `-Disable`, `-Enable`, `-Default` | Rename, switch off or reset that variable. |
+| `Get-ClipOutVariable` | Show its name and whether it exists in this session. |
 | `Clear-ClipboardOutputHistory` | Forget everything captured in this session. |
 | `Set-ClEngine Auto\|Pty\|Transcript` | How output is recorded, for new windows (see [Engines](#engines)). |
 | `live <command> [args]`, `Set-ClMode Auto\|Redirect\|Tty` | Transcript engine only (see [Engines](#engines)). |
@@ -291,7 +327,7 @@ Messages:
 cot config
 ```
 
-asks two questions and saves the answers: the command name (filled in; edit it or press Enter) and the keyboard shortcuts (the defaults, keys of your own that you press, or none). Everything below does the same from the command line.
+asks three questions and saves the answers: the command name (filled in; edit it or press Enter), the keyboard shortcuts (the defaults, keys of your own that you press, or none) and the variable for the last output (`$__`, another name, or none). Everything below does the same from the command line.
 
 ### Choose the command name
 
@@ -320,7 +356,7 @@ The default `cot` is used without a conflict check at first start. Earlier versi
 
 ### Settings file
 
-`Set-ClipboardOutputCommand`, `Set-ClipOutKey` and `Set-ClEngine` write `config.json`:
+`Set-ClipboardOutputCommand`, `Set-ClipOutKey`, `Set-ClipOutVariable` and `Set-ClEngine` write `config.json`:
 
 | OS | Location |
 |---|---|
@@ -332,7 +368,8 @@ The default `cot` is used without a conflict check at first start. Earlier versi
   "CommandName": "cot",
   "HistoryLimit": 100,
   "Engine": "Auto",
-  "Keys": { "Enabled": true, "Last": "Alt+c", "All": "Alt+o" }
+  "Keys": { "Enabled": true, "Last": "Alt+c", "All": "Alt+o" },
+  "Variable": { "Enabled": true, "Name": "__" }
 }
 ```
 
@@ -385,7 +422,7 @@ pwsh -NoProfile -Command "Import-Module ClipOut; Set-ClEngine Transcript"
 **Terminal recorder**
 
 - **Little Windows mileage.** The Linux/macOS path is tested end to end. The Windows host follows Microsoft's ConPTY sample and one user has confirmed basic use in Windows Terminal; keyboard handling, resizing and rendering in other terminals are unverified.
-- Each window runs two `pwsh` processes, and start-up takes a little longer.
+- Each window runs two `pwsh` processes, and start-up takes a little longer. On Windows a command starts about 40 ms after Enter and its prompt appears about 40 ms later: the time ClipOut waits for the pseudoconsole to deliver what was drawn.
 - Lines of the profile above the ClipOut block run twice (once in the process that becomes the relay). The installer therefore puts the block first.
 - Windows' pseudoconsole re-renders what programs draw. On older Windows builds it can drop terminal features it does not know, such as inline images or some escape sequences used by prompt themes.
 - Resizing the window while a command is printing can make the pseudoconsole repaint, which may show up as repeated lines in the copy.
@@ -403,6 +440,7 @@ pwsh -NoProfile -Command "Import-Module ClipOut; Set-ClEngine Transcript"
 
 - Only interactive sessions are captured. `pwsh -Command` and `pwsh -File` are left alone.
 - The recording is a plain-text file in `%LOCALAPPDATA%\ClipOut` (the temp folder off Windows). It contains everything the window displayed, including secrets you print. The recorder deletes its log when the window closes; leftovers are removed the next time a session starts.
+- The variable is created through PowerShell internals (a module has no public way to place a computed variable in the global scope). If a future PowerShell changes them, the variable is not created, `Get-ClipOutVariable` says so, and everything else keeps working.
 - The shortcuts work at the prompt only, not while a program is running. They are PSReadLine key handlers, so anything that resets PSReadLine's key bindings removes them until the next prompt, where ClipOut binds them again.
 
 ## Troubleshooting

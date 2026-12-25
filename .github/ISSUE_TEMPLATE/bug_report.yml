@@ -1,5 +1,5 @@
 name: Bug report
-description: Something was copied wrongly, not copied, or a program misbehaved with ClipLast loaded
+description: Something was copied wrongly, not copied, or a program misbehaved with ClipOut loaded
 labels: [bug]
 body:
   - type: textarea
@@ -9,7 +9,7 @@ body:
       description: The command you ran, what you expected on the clipboard, and what you got.
       placeholder: |
         PS> git status
-        PS> cl
+        PS> cot
         Expected: ...
         Got: ...
     validations:
@@ -37,7 +37,7 @@ body:
     id: selftest
     attributes:
       label: Self-test result
-      description: Run `.\tests\Test-ClipLast.ps1` at the prompt and paste the PASS/FAIL list.
+      description: Run `.\tests\Test-ClipOut.ps1` at the prompt and paste the PASS/FAIL list.
       render: text
   - type: dropdown
     id: mode

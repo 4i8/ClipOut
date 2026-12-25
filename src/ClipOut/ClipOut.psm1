@@ -1,9 +1,9 @@
 #Requires -Version 7.4
-# ClipLast - copies the output of the last command to the clipboard without
+# ClipOut - copies the output of the last command to the clipboard without
 # running it again. See README.md for the design.
 #
 #   Config.ps1    persisted settings and the name of the clipboard command
-#   Pty.ps1       terminal recorder (preferred engine) and ClipLast.Native.cs
+#   Pty.ps1       terminal recorder (preferred engine) and ClipOut.Native.cs
 #   Capture.ps1   line hook, prompt hook, and the transcript engine (fallback)
 #   Output.ps1    turning a slice of the transcript into clean text
 #   Commands.ps1  the public commands
@@ -26,6 +26,10 @@ $script:Cl = [ordered]@{
     Warned       = $false
     CommandName  = $null     # alias currently registered for Copy-LastOutput
     Shadowed     = $null     # definition of an alias we replaced with -Force
+    Keys         = @()       # shortcuts bound in this session: @{ Scope; Chord }
+    KeyNotes     = @{}       # why a shortcut was not bound
+    KeyWatch     = @()       # the keys we want, checked before each line is read
+    KeyState     = ''        # what those keys ran when we last bound them
 }
 
 # Errors the session actually displayed since the last accepted line (see Output.ps1).
@@ -39,11 +43,11 @@ $global:__ClErrorSink = $null
 
 $script:Config = Read-ClConfig
 
-# `$ClipLast = @{ Utf8 = $false }` set before the import is honoured.
-$script:Preset = (Get-Variable -Name ClipLast -Scope Global -ValueOnly -ErrorAction Ignore) -as [System.Collections.IDictionary]
+# `$ClipOut = @{ Utf8 = $false }` set before the import is honoured.
+$script:Preset = (Get-Variable -Name ClipOut -Scope Global -ValueOnly -ErrorAction Ignore) -as [System.Collections.IDictionary]
 
 # Session settings. Change them in your profile after the import.
-$global:ClipLast = [ordered]@{
+$global:ClipOut = [ordered]@{
     # The settings from Mode down to Utf8 apply to the transcript engine only. With the
     # terminal recorder every program runs on a real terminal and none of them is needed.
 
@@ -99,11 +103,12 @@ $global:ClipLast = [ordered]@{
 
 $ExecutionContext.SessionState.Module.OnRemove = {
     try { Set-ClNativeCapture $false } catch { }
+    try { Unregister-ClKeys } catch { }
     $hook = Get-Alias -Name PSConsoleHostReadLine -Scope Global -ErrorAction Ignore
-    if ($hook -and $hook.Definition -eq '__ClipLastReadLine') { Remove-Item -LiteralPath Alias:\PSConsoleHostReadLine -Force -ErrorAction Ignore }
-    Remove-Item -LiteralPath function:\__ClipLastReadLine -Force -ErrorAction Ignore
+    if ($hook -and $hook.Definition -eq '__ClipOutReadLine') { Remove-Item -LiteralPath Alias:\PSConsoleHostReadLine -Force -ErrorAction Ignore }
+    Remove-Item -LiteralPath function:\__ClipOutReadLine -Force -ErrorAction Ignore
     $cur = $function:global:prompt
-    if ($script:Cl.OrigPrompt -and $cur -and $cur.Module -and $cur.Module.Name -eq 'ClipLast') {
+    if ($script:Cl.OrigPrompt -and $cur -and $cur.Module -and $cur.Module.Name -eq 'ClipOut') {
         Set-Item -Path function:global:prompt -Value $script:Cl.OrigPrompt
     }
     Unregister-ClAlias
@@ -112,9 +117,9 @@ $ExecutionContext.SessionState.Module.OnRemove = {
 
 if ($script:Preset) {
     foreach ($key in 'Mode', 'HistoryLimit', 'Utf8') {
-        if ($script:Preset.Contains($key)) { $global:ClipLast[$key] = $script:Preset[$key] }
+        if ($script:Preset.Contains($key)) { $global:ClipOut[$key] = $script:Preset[$key] }
     }
 }
 
 Register-ClAlias $script:Config.CommandName
-Initialize-ClipLast
+Initialize-ClipOut

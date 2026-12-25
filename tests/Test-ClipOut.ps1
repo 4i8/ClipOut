@@ -1,13 +1,13 @@
-# Test-ClipLast.ps1 - in-session self-test. Works on Windows, Linux and macOS.
+# Test-ClipOut.ps1 - in-session self-test. Works on Windows, Linux and macOS.
 #
-# Run it from an interactive prompt in a session that has ClipLast loaded, as a
+# Run it from an interactive prompt in a session that has ClipOut loaded, as a
 # plain command (no pipe, no assignment - otherwise native programs are no longer
 # "top level" and the test would not measure what you get at the prompt):
 #
-#     PS> .\tests\Test-ClipLast.ps1
+#     PS> .\tests\Test-ClipOut.ps1
 #
-# Each case does what the prompt does: tell ClipLast "this line was accepted",
-# run the line as a bare statement, tell ClipLast "`cl` was accepted", then read
+# Each case does what the prompt does: tell ClipOut "this line was accepted",
+# run the line as a bare statement, tell ClipOut "`cl` was accepted", then read
 # back what `cl` would copy. One case also goes through the real clipboard.
 # (PowerShell-object cases end in `| Out-Default` so that each gets its own
 # formatter, as it would at the prompt, instead of sharing this script's.)
@@ -16,8 +16,8 @@
 [CmdletBinding()]
 param()
 
-$mod = Get-Module ClipLast
-if (-not $mod -or -not (Get-ClState).Active) { throw 'ClipLast is not loaded/active in this session.' }
+$mod = Get-Module ClipOut
+if (-not $mod -or -not (Get-ClState).Active) { throw 'ClipOut is not loaded/active in this session.' }
 
 $script:pass = 0; $script:fail = 0; $script:skip = 0
 $script:report = [System.Collections.Generic.List[string]]::new()
@@ -27,7 +27,7 @@ function Run([string]$Line) {
     # assignment or a pipe). The captured text lands in $script:got.
     & $mod { Invoke-ClAccept $args[0] } $Line
     try { . ([scriptblock]::Create($Line)) } catch { $_ | Out-Default }
-    & $mod { Invoke-ClAccept 'cl' }
+    & $mod { Invoke-ClAccept (Get-ClipboardOutputCommand) }
     $text = & $mod { Get-ClLastText }
     $script:got = if ($null -eq $text) { '' } else { $text -replace "`r`n", "`n" }
 }
@@ -47,8 +47,8 @@ function Skip([string]$Name, [string]$Why) { $script:skip++; $script:report.Add(
 
 $win = [bool]$IsWindows
 $pty = (Get-ClState).Engine -eq 'Pty'      # terminal recorder; otherwise the transcript engine
-$savedMode = $global:ClipLast.Mode
-$global:ClipLast.Mode = 'Auto'
+$savedMode = $global:ClipOut.Mode
+$global:ClipOut.Mode = 'Auto'
 $global:LASTEXITCODE = 0
 
 # platform-specific spellings of the same probes
@@ -121,10 +121,10 @@ Check 'error: throw'                       "throw 'kaboom'" 'Exception: kaboom'
 Check 'error: Write-Error in a function'   "function global:__clf { [CmdletBinding()]param() Write-Error 'in f' }; __clf" '__clf: in f'
 Check 'error: command not found'           'no-such-command-xyz' { param($t) ([regex]::Matches($t, 'is not recognized')).Count -eq 1 }
 
-# --- cl itself ---------------------------------------------------------------------
+# --- the clipboard command itself ---------------------------------------------------------------------
 Run $echo1
-$a = & $mod { Get-ClLastText }; & $mod { Invoke-ClAccept 'cl' }; $b = & $mod { Get-ClLastText }; & $mod { Invoke-ClAccept 'cl' }; $c = & $mod { Get-ClLastText }
-if ($a -eq 'v24.14.0' -and $a -eq $b -and $b -eq $c) { $pass++; $report.Add('PASS  repeated cl keeps the same output') } else { $fail++; $report.Add("FAIL  repeated cl keeps the same output: [$a] [$b] [$c]") }
+$a = & $mod { Get-ClLastText }; & $mod { Invoke-ClAccept (Get-ClipboardOutputCommand) }; $b = & $mod { Get-ClLastText }; & $mod { Invoke-ClAccept (Get-ClipboardOutputCommand) }; $c = & $mod { Get-ClLastText }
+if ($a -eq 'v24.14.0' -and $a -eq $b -and $b -eq $c) { $pass++; $report.Add('PASS  repeated copy keeps the same output') } else { $fail++; $report.Add("FAIL  repeated copy keeps the same output: [$a] [$b] [$c]") }
 
 Check 'no output -> nothing to copy' '$null = 1' ''
 
@@ -138,12 +138,12 @@ if ($allText -ceq $wantAll) { $pass++; $report.Add('PASS  all: every command in 
 $onlyOut = (& $mod { Get-ClAllText -NoCommand }) -replace "`r`n", "`n"
 if ($onlyOut -ceq "v24.14.0`n`nsecond") { $pass++; $report.Add('PASS  all -NoCommand: outputs only') } else { $fail++; $report.Add("FAIL  all -NoCommand: [$($onlyOut -replace "`n", '\n')]") }
 
-$savedLimit = $global:ClipLast.HistoryLimit
-$global:ClipLast.HistoryLimit = 2
+$savedLimit = $global:ClipOut.HistoryLimit
+$global:ClipOut.HistoryLimit = 2
 Run '"h1"'; Run '"h2"'; Run '"h3"'
 $st = Get-ClState
 if ($st.HistoryCount -eq 2 -and $st.Dropped -ge 1) { $pass++; $report.Add('PASS  history limit keeps the newest commands and counts the dropped ones') } else { $fail++; $report.Add("FAIL  history limit: count=$($st.HistoryCount) dropped=$($st.Dropped)") }
-$global:ClipLast.HistoryLimit = $savedLimit
+$global:ClipOut.HistoryLimit = $savedLimit
 Clear-ClipboardOutputHistory 6>$null
 if ((Get-ClState).HistoryCount -eq 0 -and $null -eq (& $mod { Get-ClLastText })) { $pass++; $report.Add('PASS  Clear-ClipboardOutputHistory empties the history') } else { $fail++; $report.Add('FAIL  Clear-ClipboardOutputHistory') }
 
@@ -184,12 +184,19 @@ if ($win -and -not $pty) {
     if ($lev -and $lev.Scrape -and $lev.Always) {
         & $mod { Invoke-ClAccept 'ipconfig' }; $r1 = "$($lev.Scrape.GetValue($null))|$($lev.Always.GetValue($null))"
         & $mod { Invoke-ClAccept 'vim x' };    $r2 = "$($lev.Scrape.GetValue($null))|$($lev.Always.GetValue($null))"
-        & $mod { Invoke-ClAccept 'cl' }
+        & $mod { Invoke-ClAccept (Get-ClipboardOutputCommand) }
         if ($r1 -eq 'False|True' -and $r2 -eq '|False') { $pass++; $report.Add('PASS  engine switches flip per command line') } else { $fail++; $report.Add("FAIL  engine switches: redirect=[$r1] tty=[$r2]") }
     } else { $fail++; $report.Add('FAIL  engine switches not found in this PowerShell build (native capture falls back to screen reading)') }
 }
 
-$global:ClipLast.Mode = $savedMode
+# --- keyboard shortcuts: each is bound, or says why not (pressing them is up to you) -------
+$keys = @(Get-ClipOutKey)
+$keyText = @($keys | ForEach-Object { "$($_.Key) " + $(if ($_.Active) { 'bound' } else { "not bound ($($_.Note))" }) }) -join '; '
+$handlers = @(Get-PSReadLineKeyHandler -Bound | Where-Object Function -Like 'ClipOut*')
+if (@($keys | Where-Object { -not $_.Active -and -not $_.Note }).Count -eq 0 -and $handlers.Count -eq @($keys | Where-Object Active).Count) { $pass++; $report.Add("PASS  keyboard shortcuts: $keyText") }
+else { $fail++; $report.Add("FAIL  keyboard shortcuts: $keyText; PSReadLine has $($handlers.Count) ClipOut handler(s)") }
+
+$global:ClipOut.Mode = $savedMode
 Remove-Item function:\__clt, function:\__clf, alias:\__cla -ErrorAction Ignore
 
 Write-Host ''

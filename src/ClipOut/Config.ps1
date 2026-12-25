@@ -1,6 +1,7 @@
 # Persisted settings (config.json) and the user-chosen name of the clipboard command.
 
-$script:ClDefaults = @{ CommandName = 'cl'; HistoryLimit = 100; Engine = 'Auto' }
+$script:ClDefaults = @{ CommandName = 'cot'; HistoryLimit = 100; Engine = 'Auto' }
+$script:ClKeyDefaults = @{ Enabled = $true; Last = 'Alt+c'; All = 'Alt+o' }
 
 $script:ClKeywords = @(
     'begin', 'break', 'catch', 'class', 'clean', 'continue', 'data', 'define', 'do', 'dynamicparam',
@@ -10,21 +11,22 @@ $script:ClKeywords = @(
 )
 
 function Get-ClConfigDir {
-    if ($env:CLIPLAST_CONFIG_DIR) { return $env:CLIPLAST_CONFIG_DIR }
-    if ($IsWindows) { return (Join-Path $env:APPDATA 'ClipLast') }
+    if ($env:CLIPOUT_CONFIG_DIR) { return $env:CLIPOUT_CONFIG_DIR }
+    if ($IsWindows) { return (Join-Path $env:APPDATA 'ClipOut') }
     $base = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
-    Join-Path $base 'ClipLast'
+    Join-Path $base 'ClipOut'
 }
 
 function Get-ClDataDir {
     # transcripts; safe to delete when no session is running
-    if ($env:CLIPLAST_DATA_DIR) { return $env:CLIPLAST_DATA_DIR }
-    if ($IsWindows) { return (Join-Path $env:LOCALAPPDATA 'ClipLast') }
-    Join-Path ([IO.Path]::GetTempPath()) "ClipLast-$([Environment]::UserName)"
+    if ($env:CLIPOUT_DATA_DIR) { return $env:CLIPOUT_DATA_DIR }
+    if ($IsWindows) { return (Join-Path $env:LOCALAPPDATA 'ClipOut') }
+    Join-Path ([IO.Path]::GetTempPath()) "ClipOut-$([Environment]::UserName)"
 }
 
 function Read-ClConfig {
     $cfg = @{} + $script:ClDefaults
+    $cfg.Keys = @{} + $script:ClKeyDefaults
     $file = Join-Path (Get-ClConfigDir) 'config.json'
     if (-not (Test-Path -LiteralPath $file)) { return $cfg }
     try {
@@ -34,13 +36,20 @@ function Read-ClConfig {
                 $cfg.CommandName = $json['CommandName']
             }
             if ("$($json['Engine'])" -match '^(Auto|Pty|Transcript)$') { $cfg.Engine = "$($json['Engine'])" }
+            $keys = $json['Keys']
+            if ($keys -is [System.Collections.IDictionary]) {
+                if ($keys['Enabled'] -is [bool]) { $cfg.Keys.Enabled = $keys['Enabled'] }
+                foreach ($name in 'Last', 'All') {
+                    if ($keys[$name] -is [string] -and $keys[$name] -match '^[A-Za-z0-9+ ]{1,24}$') { $cfg.Keys[$name] = $keys[$name] }
+                }
+            }
             $limit = 0
             if ([int]::TryParse([string]$json['HistoryLimit'], [ref]$limit) -and $limit -ge 1) {
                 $cfg.HistoryLimit = $limit
             }
         }
     } catch {
-        Write-Warning "ClipLast: ignoring unreadable settings file '$file' ($($_.Exception.Message))."
+        Write-Warning "ClipOut: ignoring unreadable settings file '$file' ($($_.Exception.Message))."
     }
     $cfg
 }
@@ -48,7 +57,10 @@ function Read-ClConfig {
 function Save-ClConfig([hashtable]$Config) {
     $dir = Get-ClConfigDir
     [void][IO.Directory]::CreateDirectory($dir)
-    $json = [ordered]@{ CommandName = $Config.CommandName; HistoryLimit = $Config.HistoryLimit; Engine = $Config.Engine } | ConvertTo-Json
+    $json = [ordered]@{
+        CommandName = $Config.CommandName; HistoryLimit = $Config.HistoryLimit; Engine = $Config.Engine
+        Keys = [ordered]@{ Enabled = [bool]$Config.Keys.Enabled; Last = $Config.Keys.Last; All = $Config.Keys.All }
+    } | ConvertTo-Json
     [IO.File]::WriteAllText((Join-Path $dir 'config.json'), $json + [Environment]::NewLine)
 }
 

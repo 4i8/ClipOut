@@ -8,7 +8,7 @@ function Copy-LastOutput {
         With no argument, copies what the last command displayed.
         With "all", copies every command retained in this session's history, oldest
         first, each one introduced by its command line.
-        Invoked through the alias chosen with Set-ClipboardOutputCommand (default: cl).
+        Invoked through the alias chosen with Set-ClipboardOutputCommand (default: cot).
     .PARAMETER Scope
         last (default) or all.
     .PARAMETER Raw
@@ -18,9 +18,9 @@ function Copy-LastOutput {
     .PARAMETER PassThru
         Also write the copied text to the pipeline.
     .EXAMPLE
-        cl
+        cot
     .EXAMPLE
-        cl all
+        cot all
     #>
     [CmdletBinding()]
     param(
@@ -62,7 +62,7 @@ function Copy-LastOutput {
             $lines = ($text -split "\r?\n").Count
             Write-Host "  ($n command$(if ($n -ne 1) { 's' }), $lines line$(if ($lines -ne 1) { 's' }))" -ForegroundColor DarkGray
             if ($script:Cl.Dropped -gt 0) {
-                Write-Host "  ($($script:Cl.Dropped) older command$(if ($script:Cl.Dropped -ne 1) { 's' }) not included: history keeps the last $(Get-ClHistoryLimit). Raise `$ClipLast.HistoryLimit to keep more.)" -ForegroundColor Yellow
+                Write-Host "  ($($script:Cl.Dropped) older command$(if ($script:Cl.Dropped -ne 1) { 's' }) not included: history keeps the last $(Get-ClHistoryLimit). Raise `$ClipOut.HistoryLimit to keep more.)" -ForegroundColor Yellow
             }
         } elseif ($IsWindows -and $script:Cl.Last.Tty) {
             Write-Host '  (this command ran attached to the console; its output was read back from the screen and may be incomplete)' -ForegroundColor DarkGray
@@ -76,7 +76,7 @@ function Copy-LastOutput {
 function Set-ClipboardOutputCommand {
     <#
     .SYNOPSIS
-        Chooses the name of the clipboard command (default: cl) and remembers it.
+        Chooses the alias for Copy-LastOutput (default: cot) and remembers it.
     .DESCRIPTION
         Takes effect immediately and in every new session. The name must start with a
         letter and may contain letters, digits, "-" and "_" (at most 32 characters).
@@ -84,7 +84,7 @@ function Set-ClipboardOutputCommand {
     .EXAMPLE
         Set-ClipboardOutputCommand -Name copyout
     .EXAMPLE
-        Set-ClipboardOutputCommand -Name cl
+        Set-ClipboardOutputCommand -Name cot
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -97,18 +97,18 @@ function Set-ClipboardOutputCommand {
     if ($problem) {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
                 [ArgumentException]::new("'$Name' cannot be used as a command name. $problem"),
-                'ClipLast.InvalidCommandName', 'InvalidArgument', $Name))
+                'ClipOut.InvalidCommandName', 'InvalidArgument', $Name))
     }
-    if ((Get-Command -Module ClipLast -ErrorAction Ignore).Name -contains $Name) {
+    if ((Get-Command -Module ClipOut -ErrorAction Ignore).Name -contains $Name) {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
-                [ArgumentException]::new("'$Name' is one of ClipLast's own commands."),
-                'ClipLast.InvalidCommandName', 'InvalidArgument', $Name))
+                [ArgumentException]::new("'$Name' is one of ClipOut's own commands."),
+                'ClipOut.InvalidCommandName', 'InvalidArgument', $Name))
     }
     $conflicts = @(Get-ClCommandConflict $Name)
     if ($conflicts -and -not $Force) {
         $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
                 [InvalidOperationException]::new("'$Name' is already in use ($($conflicts -join '; ')). Pick another name, or add -Force to take it over in your sessions."),
-                'ClipLast.CommandNameConflict', 'ResourceExists', $Name))
+                'ClipOut.CommandNameConflict', 'ResourceExists', $Name))
     }
     if (-not $PSCmdlet.ShouldProcess($Name, 'Use as the clipboard command')) { return }
 
@@ -155,6 +155,74 @@ function Clear-ClipboardOutputHistory {
     Write-Host 'History cleared.' -ForegroundColor Green
 }
 
+function Set-ClipOutKey {
+    <#
+    .SYNOPSIS
+        Sets, switches off or resets the keyboard shortcuts. Remembered across sessions.
+    .DESCRIPTION
+        By default Alt+C copies the output of the last command and Alt+O copies every
+        captured output, straight from the prompt. A key that already does something
+        else in your session is never taken; Get-ClipOutKey shows what is active.
+    .EXAMPLE
+        Set-ClipOutKey -Last Ctrl+g -All Alt+g
+    .EXAMPLE
+        Set-ClipOutKey -Disable
+    .EXAMPLE
+        Set-ClipOutKey -Default
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Set')]
+    param(
+        [Parameter(ParameterSetName = 'Set')][string]$Last,
+        [Parameter(ParameterSetName = 'Set')][string]$All,
+        [Parameter(ParameterSetName = 'Set')][switch]$Enable,
+        [Parameter(Mandatory, ParameterSetName = 'Disable')][switch]$Disable,
+        [Parameter(Mandatory, ParameterSetName = 'Default')][switch]$Default
+    )
+    $keys = $script:Config.Keys
+    if ($Default) { $keys.Enabled = $true; $keys.Last = $script:ClKeyDefaults.Last; $keys.All = $script:ClKeyDefaults.All }
+    elseif ($Disable) { $keys.Enabled = $false }
+    else {
+        $next = @{ Last = $keys.Last; All = $keys.All }
+        foreach ($name in 'Last', 'All') {
+            if (-not $PSBoundParameters.ContainsKey($name)) { continue }
+            $chord = ConvertTo-ClChord $PSBoundParameters[$name]
+            if (-not $chord) {
+                $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
+                        [ArgumentException]::new("'$($PSBoundParameters[$name])' is not a key. Write it like Alt+c, Alt+o or F8."),
+                        'ClipOut.InvalidKey', 'InvalidArgument', $PSBoundParameters[$name]))
+            }
+            $next[$name] = $chord
+        }
+        if ((ConvertTo-ClChord $next.Last) -ceq (ConvertTo-ClChord $next.All)) {
+            $PSCmdlet.ThrowTerminatingError([System.Management.Automation.ErrorRecord]::new(
+                    [ArgumentException]::new('The two shortcuts need different keys.'), 'ClipOut.InvalidKey', 'InvalidArgument', $next.Last))
+        }
+        $keys.Last = $next.Last; $keys.All = $next.All
+        if ($Enable -or $PSBoundParameters.ContainsKey('Last') -or $PSBoundParameters.ContainsKey('All')) { $keys.Enabled = $true }
+    }
+    try { Save-ClConfig $script:Config } catch { Write-Warning "The shortcuts could not be saved: $($_.Exception.Message)" }
+    Register-ClKeys
+    Get-ClipOutKey
+}
+
+function Get-ClipOutKey {
+    <#
+    .SYNOPSIS
+        Shows the keyboard shortcuts and whether each is active in this session.
+    #>
+    [CmdletBinding()]
+    param()
+    $keys = $script:Config.Keys
+    foreach ($pair in @(@('last', 'Copy last output', $keys.Last), @('all', 'Copy all output', $keys.All))) {
+        $active = [bool](@($script:Cl.Keys) | Where-Object { $_.Scope -eq $pair[0] -and -not $_.Twin })
+        $note = if (-not $keys.Enabled) { 'shortcuts are switched off' }
+        elseif ($script:Cl.KeyNotes.ContainsKey($pair[0])) { $script:Cl.KeyNotes[$pair[0]] }
+        elseif (-not $script:Cl.Active) { 'ClipOut is not active in this session' }
+        else { '' }
+        [pscustomobject]@{ Action = $pair[1]; Key = $pair[2]; Active = $active; Note = $note }
+    }
+}
+
 function Set-ClEngine {
     <#
     .SYNOPSIS
@@ -178,7 +246,7 @@ function Set-ClMode {
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory, Position = 0)][ValidateSet('Auto', 'Redirect', 'Tty')][string]$Mode)
-    $global:ClipLast.Mode = $Mode
+    $global:ClipOut.Mode = $Mode
 }
 
 function live {
@@ -204,7 +272,7 @@ function Get-ClState {
         Command      = $script:Cl.CommandName
         Engine       = $script:Cl.Engine
         Markers      = $script:Cl.Markers
-        Mode         = $global:ClipLast.Mode
+        Mode         = $global:ClipOut.Mode
         HistoryCount = $script:Cl.History.Count
         HistoryLimit = Get-ClHistoryLimit
         Dropped      = $script:Cl.Dropped

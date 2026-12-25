@@ -6,7 +6,7 @@
 # (colours, prompts, full-screen tools all work, with no per-program rules), and the log
 # holds exactly what was shown.
 #
-#   Windows       ConPTY, hosted by ClipLast.ConPtyHost (ClipLast.Native.cs)
+#   Windows       ConPTY, hosted by ClipOut.ConPtyHost (ClipOut.Native.cs)
 #   Linux, macOS  the standard `script` utility
 #
 # The inner shell marks command boundaries by writing private OSC sequences
@@ -19,20 +19,20 @@ $script:ClOsc = 7717
 $script:ClTag = "$PID.$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 
 function Import-ClNative {
-    # Loads ClipLast.Native, compiling it on first use (cached per source version).
-    if ('ClipLast.VtRenderer' -as [type]) { return }
-    $source = Join-Path $PSScriptRoot 'ClipLast.Native.cs'
+    # Loads ClipOut.Native, compiling it on first use (cached per source version).
+    if ('ClipOut.VtRenderer' -as [type]) { return }
+    $source = Join-Path $PSScriptRoot 'ClipOut.Native.cs'
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $hash = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($source))).Replace('-', '').Substring(0, 12) }
     finally { $sha.Dispose() }
     $dir = Join-Path (Get-ClDataDir) 'bin'
-    $dll = Join-Path $dir "ClipLast.Native.$hash.$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor).dll"
+    $dll = Join-Path $dir "ClipOut.Native.$hash.$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor).dll"
     if (-not (Test-Path -LiteralPath $dll)) {
         [void][IO.Directory]::CreateDirectory($dir)
         $tmp = Join-Path $dir "build-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6)).dll"
         Add-Type -TypeDefinition ([IO.File]::ReadAllText($source)) -OutputAssembly $tmp -ErrorAction Stop
         try { [IO.File]::Move($tmp, $dll) } catch { Remove-Item -LiteralPath $tmp -Force -ErrorAction Ignore }   # another window won the race
-        foreach ($old in [IO.Directory]::GetFiles($dir, 'ClipLast.Native.*.dll')) {
+        foreach ($old in [IO.Directory]::GetFiles($dir, 'ClipOut.Native.*.dll')) {
             if ($old -ne $dll) { try { [IO.File]::Delete($old) } catch { } }
         }
     }
@@ -40,7 +40,7 @@ function Import-ClNative {
 }
 
 function Get-ClEnginePreference {
-    $e = if ($env:CLIPLAST_ENGINE) { $env:CLIPLAST_ENGINE } else { $script:Config.Engine }
+    $e = if ($env:CLIPOUT_ENGINE) { $env:CLIPOUT_ENGINE } else { $script:Config.Engine }
     switch -Regex ("$e") {
         '^transcript$' { 'Transcript'; break }
         '^pty$'        { 'Pty'; break }
@@ -80,8 +80,8 @@ function Start-ClProxy {
     $code = $null
     try {
         [IO.File]::WriteAllBytes($log, [byte[]]::new(0))
-        $env:CLIPLAST_PTY = $log
-        $env:CLIPLAST_PTY_CHILD = '1'
+        $env:CLIPOUT_PTY = $log
+        $env:CLIPOUT_PTY_CHILD = '1'
         if ($IsWindows) {
             if ([Environment]::OSVersion.Version.Build -lt 17763) { throw 'this Windows version has no pseudoconsole (needs Windows 10 1809 or newer)' }
             Import-ClNative
@@ -90,7 +90,7 @@ function Start-ClProxy {
             $cut = if ($raw.StartsWith('"')) { $raw.IndexOf('"', 1) + 1 } else { $i = $raw.IndexOfAny([char[]]" `t"); if ($i -lt 0) { $raw.Length } else { $i } }
             if ($cut -le 0) { $cut = $raw.Length }
             $cmd = '"' + $exe + '" -NoLogo' + $raw.Substring($cut)
-            $code = [ClipLast.ConPtyHost]::Run($exe, $cmd, $log)
+            $code = [ClipOut.ConPtyHost]::Run($exe, $cmd, $log)
         } else {
             $tool = Get-Command -Name script -CommandType Application -ErrorAction Ignore | Select-Object -First 1
             if (-not $tool) { throw 'the `script` utility was not found' }
@@ -111,9 +111,9 @@ function Start-ClProxy {
             $code = $proc.ExitCode
         }
     } catch {
-        Remove-Item Env:\CLIPLAST_PTY, Env:\CLIPLAST_PTY_CHILD -ErrorAction Ignore
+        Remove-Item Env:\CLIPOUT_PTY, Env:\CLIPOUT_PTY_CHILD -ErrorAction Ignore
         Remove-Item -LiteralPath $log -Force -ErrorAction Ignore
-        Write-Warning "ClipLast: the terminal recorder could not start ($($_.Exception.Message)). Using the transcript engine in this window."
+        Write-Warning "ClipOut: the terminal recorder could not start ($($_.Exception.Message)). Using the transcript engine in this window."
         return $false
     }
     Remove-Item -LiteralPath $log -Force -ErrorAction Ignore
@@ -124,9 +124,9 @@ function Initialize-ClPty {
     # Are we the shell inside a recorded pseudo-terminal? Prove it by writing something
     # and watching the log grow; an inherited environment variable alone is not proof
     # (a new window started from a recorded shell inherits it too).
-    $log = $env:CLIPLAST_PTY
-    $direct = $env:CLIPLAST_PTY_CHILD -eq '1'
-    Remove-Item Env:\CLIPLAST_PTY_CHILD -ErrorAction Ignore
+    $log = $env:CLIPOUT_PTY
+    $direct = $env:CLIPOUT_PTY_CHILD -eq '1'
+    Remove-Item Env:\CLIPOUT_PTY_CHILD -ErrorAction Ignore
     if (-not $log -or -not (Test-Path -LiteralPath $log) -or [Console]::IsOutputRedirected) { return $false }
 
     $script:Cl.Path = $log
@@ -149,7 +149,7 @@ function Initialize-ClPty {
 }
 
 function Find-ClBytes([byte[]]$Data, [byte[]]$Needle, [int]$From) {
-    if ('ClipLast.VtRenderer' -as [type]) { return [ClipLast.VtRenderer]::IndexOf($Data, $Needle, $From, $Data.Length) }
+    if ('ClipOut.VtRenderer' -as [type]) { return [ClipOut.VtRenderer]::IndexOf($Data, $Needle, $From, $Data.Length) }
     for ($i = [Math]::Max(0, $From); $i -le $Data.Length - $Needle.Length; $i++) {
         $j = 0
         while ($j -lt $Needle.Length -and $Data[$i + $j] -eq $Needle[$j]) { $j++ }
@@ -199,18 +199,7 @@ function Invoke-ClPtyAccept([string]$Line) {
     $s = $script:Cl
     $seq = $s.Seq + 1
     $now = Write-ClMark 'S' $seq
-    $p = $s.Pending
-    if ($p -and -not $p.IsCl) {
-        $end = if ($s.PromptMark -ge $p.Start -and $s.PromptMark -le $now) { $s.PromptMark } else { $now }
-        $entry = @{
-            Engine = 'Pty'; Start = $p.Start; End = $end; Seq = $p.Seq; Text = $p.Text
-            Cols = $p.Cols; Rows = $p.Rows; Row = $p.Row; Tty = $false; Gap = $false; Errors = $null
-        }
-        $s.Last = $entry
-        $s.History.Add($entry)
-        $limit = Get-ClHistoryLimit
-        while ($s.History.Count -gt $limit) { $s.History.RemoveAt(0); $s.Dropped++ }
-    }
+    Complete-ClPending $now
 
     $isCl = try { (Get-ClLineInfo $Line).IsCl } catch { $false }
     $cols = 120; $rows = 30; $row = 0
@@ -221,7 +210,7 @@ function Invoke-ClPtyAccept([string]$Line) {
         $row = [Console]::CursorTop - [Console]::WindowTop
     } catch { }
     $s.Seq = $seq
-    $s.Pending = @{ Start = $now; Seq = $seq; Text = $Line; IsCl = $isCl; Cols = $cols; Rows = $rows; Row = $row }
+    $s.Pending = @{ Done = $false; Start = $now; Seq = $seq; Text = $Line; IsCl = $isCl; Cols = $cols; Rows = $rows; Row = $row }
     $s.PromptMark = -1L
     try { Install-ClPrompt } catch { }
 }
@@ -258,7 +247,7 @@ function Get-ClPtyEntryText([hashtable]$Entry, [switch]$Raw) {
 
     $segment = [byte[]]::new($end - $start)
     [Array]::Copy($bytes, $start, $segment, 0, $segment.Length)
-    $lines = [System.Collections.Generic.List[string]]::new([string[]][ClipLast.VtRenderer]::Render($segment, $Entry.Cols, $Entry.Rows, $Entry.Row))
+    $lines = [System.Collections.Generic.List[string]]::new([string[]][ClipOut.VtRenderer]::Render($segment, $Entry.Cols, $Entry.Rows, $Entry.Row))
     if (-not $Raw) {
         while ($lines.Count -and -not $lines[0]) { $lines.RemoveAt(0) }
     }

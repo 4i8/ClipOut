@@ -13,7 +13,7 @@ using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
-namespace ClipLast
+namespace ClipOut
 {
     public static class VtRenderer
     {

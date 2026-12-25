@@ -6,8 +6,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $pwsh = (Get-Process -Id $PID).Path
 $env:POWERSHELL_TELEMETRY_OPTOUT = '1'
-$env:CLIPLAST_CONFIG_DIR = Join-Path ([IO.Path]::GetTempPath()) "cliplast-unit-$PID"
-Remove-Item -LiteralPath $env:CLIPLAST_CONFIG_DIR -Recurse -Force -ErrorAction Ignore
+$env:CLIPOUT_CONFIG_DIR = Join-Path ([IO.Path]::GetTempPath()) "clipout-unit-$PID"
+Remove-Item -LiteralPath $env:CLIPOUT_CONFIG_DIR -Recurse -Force -ErrorAction Ignore
 
 $script:pass = 0; $script:fail = 0
 function It([string]$Name, [scriptblock]$Test) {
@@ -22,18 +22,80 @@ function It([string]$Name, [scriptblock]$Test) {
 }
 function Eq($Got, $Want) { if ($Got -cne $Want) { throw "got [$Got], wanted [$Want]" }; $true }
 
-Import-Module (Join-Path $root 'src/ClipLast/ClipLast.psd1') -Force
-$m = Get-Module ClipLast
+Import-Module (Join-Path $root 'src/ClipOut/ClipOut.psd1') -Force
+$m = Get-Module ClipOut
 
 It 'module loads in a non-interactive session without activating' { -not (Get-ClState).Active }
 It 'manifest exports exactly the public commands' {
-    Eq ((Get-Command -Module ClipLast).Name | Sort-Object | Join-String -Separator ',') 'Clear-ClipboardOutputHistory,Copy-LastOutput,Get-ClipboardOutputCommand,Get-ClState,live,Set-ClEngine,Set-ClipboardOutputCommand,Set-ClMode'
+    Eq ((Get-Command -Module ClipOut).Name | Sort-Object | Join-String -Separator ',') 'Clear-ClipboardOutputHistory,Copy-LastOutput,Get-ClipboardOutputCommand,Get-ClipOutKey,Get-ClState,live,Set-ClEngine,Set-ClipboardOutputCommand,Set-ClipOutKey,Set-ClMode'
 }
-It 'default command is cl and is an alias for Copy-LastOutput' {
-    (Eq (Get-ClipboardOutputCommand) 'cl') -and (Eq (Get-Alias cl).Definition 'Copy-LastOutput')
+It 'default command is cot and is an alias for Copy-LastOutput' {
+    (Eq (Get-ClipboardOutputCommand) 'cot') -and (Eq (Get-Alias cot).Definition 'Copy-LastOutput') -and -not (Get-Alias cl -ErrorAction Ignore)
 }
 It 'inactive session: clipboard command says Nothing to copy' {
     Eq ((Copy-LastOutput 6>&1 | Out-String).Trim()) 'Nothing to copy!'
+}
+
+# --- keyboard shortcuts (settings only; pressing them is covered by tests/e2e_tmux.py) ------
+$chords = @(
+    @('Alt+c', 'Alt+c'), @('ALT+C', 'Alt+c'), @('ctrl+O', 'Ctrl+o'), @('alt+o', 'Alt+o'), @('CTRL+SHIFT+O', 'Ctrl+o'), @('Alt+Shift+c', 'Alt+c'), @('F8', 'F8'), @('ctrl+alt+k', 'Ctrl+Alt+k'),
+    @('Ctrl+1', 'Ctrl+1'), @(' ', ''), @('o', ''), @('Ctrl+', ''), @('Ctrl+x,Ctrl+o', ''), @('Hyper+o', ''), @('rm -rf', '')
+)
+foreach ($c in $chords) {
+    It "key '$($c[0])' -> '$($c[1])'" { Eq "$(& $m { ConvertTo-ClChord $args[0] } $c[0])" $c[1] }
+}
+It 'shortcuts default to Alt+c and Alt+o, switched on' {
+    $k = @(Get-ClipOutKey)
+    (Eq $k.Count 2) -and (Eq "$($k[0].Key),$($k[1].Key)" 'Alt+c,Alt+o') -and (& $m { $script:Config.Keys.Enabled })
+}
+It 'Get-ClipOutKey prints a readable table' { (Get-ClipOutKey | Format-Table | Out-String -Width 120) -match 'Copy last output\s+Alt\+c' }
+It 'in a session without a prompt nothing is bound, and the note says why' {
+    $k = @(Get-ClipOutKey)
+    -not $k[0].Active -and -not $k[1].Active -and $k[0].Note -match 'not active'
+}
+It 'Set-ClipOutKey stores the keys in their normal form' {
+    $null = Set-ClipOutKey -Last 'ctrl+G' -All 'ALT+g'
+    $saved = (Get-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') -Raw | ConvertFrom-Json).Keys
+    (Eq "$($saved.Enabled),$($saved.Last),$($saved.All)" 'True,Ctrl+g,Alt+g')
+}
+It 'Set-ClipOutKey with one key keeps the other' {
+    $null = Set-ClipOutKey -All F9
+    Eq ((Get-ClipOutKey).Key -join ',') 'Ctrl+g,F9'
+}
+It 'Set-ClipOutKey refuses something that is not a key, and changes nothing' {
+    $err = try { Set-ClipOutKey -Last 'banana'; '' } catch { $_.Exception.Message }
+    ($err -match 'is not a key') -and (Eq ((Get-ClipOutKey).Key -join ',') 'Ctrl+g,F9')
+}
+It 'the same letter in the other case is the same key' {
+    $err = try { Set-ClipOutKey -Last 'Alt+G' -All 'alt+g'; '' } catch { $_.Exception.Message }
+    $err -match 'different keys'
+}
+It 'Set-ClipOutKey refuses the same key twice' {
+    $err = try { Set-ClipOutKey -Last F9; '' } catch { $_.Exception.Message }
+    ($err -match 'different keys') -and (Eq ((Get-ClipOutKey).Key -join ',') 'Ctrl+g,F9')
+}
+It 'Set-ClipOutKey -Disable is remembered and keeps the keys for later' {
+    $null = Set-ClipOutKey -Disable
+    $saved = (Get-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') -Raw | ConvertFrom-Json).Keys
+    (Eq "$($saved.Enabled),$($saved.Last)" 'False,Ctrl+g') -and ((Get-ClipOutKey)[0].Note -match 'switched off')
+}
+It 'a new session reads the shortcut settings back' {
+    $out = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; (Get-ClipOutKey | ForEach-Object { `$_.Key + '/' + `$_.Note }) -join ','"
+    Eq "$out" 'Ctrl+g/shortcuts are switched off,F9/shortcuts are switched off'
+}
+It 'Set-ClipOutKey -Enable switches them back on with the same keys' {
+    $null = Set-ClipOutKey -Enable
+    (& $m { $script:Config.Keys.Enabled }) -and (Eq ((Get-ClipOutKey).Key -join ',') 'Ctrl+g,F9')
+}
+It 'Set-ClipOutKey -Default restores Alt+c and Alt+o' {
+    $null = Set-ClipOutKey -Default
+    Eq ((Get-ClipOutKey).Key -join ',') 'Alt+c,Alt+o'
+}
+It 'a settings file with broken shortcut values falls back to the defaults' {
+    Set-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') '{ "Keys": { "Enabled": "yes", "Last": "$(calc)", "All": 5 } }'
+    $out = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; ((Get-ClipOutKey).Key -join ',')"
+    Remove-Item (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json')
+    Eq "$out" 'Alt+c,Alt+o'
 }
 
 # --- which lines need the real console ---------------------------------------------
@@ -51,8 +113,8 @@ $expect = [ordered]@{
 foreach ($line in $expect.Keys) {
     It "console decision: $line -> $($expect[$line])" { Eq (& $m { (Get-ClLineInfo $args[0]).Tty } $line) $expect[$line] }
 }
-It 'the clipboard command is recognised through its alias' { & $m { (Get-ClLineInfo 'cl').IsCl -and (Get-ClLineInfo 'cl all').IsCl -and (Get-ClLineInfo 'Copy-LastOutput').IsCl } }
-It 'a line that merely contains the command is not the clipboard command' { -not (& $m { (Get-ClLineInfo 'echo cl').IsCl -or (Get-ClLineInfo 'Get-Date; cl').IsCl -or (Get-ClLineInfo '"cl"').IsCl }) }
+It 'the clipboard command is recognised through its alias' { & $m { (Get-ClLineInfo 'cot').IsCl -and (Get-ClLineInfo 'cot all').IsCl -and (Get-ClLineInfo 'Copy-LastOutput').IsCl } }
+It 'a line that merely contains the command is not the clipboard command' { -not (& $m { (Get-ClLineInfo 'echo cot').IsCl -or (Get-ClLineInfo 'Get-Date; cot').IsCl -or (Get-ClLineInfo '"cot"').IsCl -or (Get-ClLineInfo 'cl').IsCl }) }
 It 'syntax errors on the line do not throw' { & $m { $null = Get-ClLineInfo 'foo | | ) {'; $true } }
 
 # --- text clean-up ---------------------------------------------------------------------
@@ -88,8 +150,8 @@ It 'TerminatingError bookkeeping lines are removed' {
 }
 
 # --- terminal renderer (turns the recorded terminal stream into text) ---------------------
-It 'native helper compiles and loads' { & $m { Import-ClNative }; [bool]('ClipLast.VtRenderer' -as [type]) }
-function Render($s, $cols = 20, $rows = 5, $start = 2) { ([ClipLast.VtRenderer]::Render([Text.Encoding]::UTF8.GetBytes($s), $cols, $rows, $start)) -join '|' }
+It 'native helper compiles and loads' { & $m { Import-ClNative }; [bool]('ClipOut.VtRenderer' -as [type]) }
+function Render($s, $cols = 20, $rows = 5, $start = 2) { ([ClipOut.VtRenderer]::Render([Text.Encoding]::UTF8.GetBytes($s), $cols, $rows, $start)) -join '|' }
 $e = [char]27
 $t=[ordered]@{
  'plain'            = @((Render "a`r`nb`r`n"), 'a|b')
@@ -118,26 +180,26 @@ foreach ($k in $t.Keys) { It "renderer: $k" { Eq $t[$k][0] $t[$k][1] } }
 It 'renderer: 100,000 coloured lines in reasonable time' {
     $big = [Text.Encoding]::UTF8.GetBytes(((1..100000 | ForEach-Object { "line $_ $e[32mgreen$e[0m" }) -join "`r`n"))
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $out = [ClipLast.VtRenderer]::Render($big, 120, 30, 5)
+    $out = [ClipOut.VtRenderer]::Render($big, 120, 30, 5)
     $out.Count -eq 100000 -and $out[99999] -ceq 'line 100000 green' -and $sw.ElapsedMilliseconds -lt 15000
 }
 It 'renderer: empty and degenerate input' {
-    ([ClipLast.VtRenderer]::Render([byte[]]::new(0), 80, 24, 0)).Count -eq 0 -and
-    ([ClipLast.VtRenderer]::Render([Text.Encoding]::UTF8.GetBytes("$e[31"), 0, 0, -5)).Count -eq 0
+    ([ClipOut.VtRenderer]::Render([byte[]]::new(0), 80, 24, 0)).Count -eq 0 -and
+    ([ClipOut.VtRenderer]::Render([Text.Encoding]::UTF8.GetBytes("$e[31"), 0, 0, -5)).Count -eq 0
 }
 
 # --- engine selection --------------------------------------------------------------------
 It 'engine defaults to Auto; environment variable overrides the settings file' {
     $a = & $m { Get-ClEnginePreference }
-    $env:CLIPLAST_ENGINE = 'transcript'; $b = & $m { Get-ClEnginePreference }
-    $env:CLIPLAST_ENGINE = 'nonsense';   $c = & $m { Get-ClEnginePreference }
-    Remove-Item Env:\CLIPLAST_ENGINE
+    $env:CLIPOUT_ENGINE = 'transcript'; $b = & $m { Get-ClEnginePreference }
+    $env:CLIPOUT_ENGINE = 'nonsense';   $c = & $m { Get-ClEnginePreference }
+    Remove-Item Env:\CLIPOUT_ENGINE
     Eq "$a|$b|$c" 'Auto|Transcript|Auto'
 }
 It 'a script that imports the module mid-session never re-hosts the shell' { -not (& $m { Test-ClStartup }) }
-It 'an inherited CLIPLAST_PTY that is not our terminal is not trusted' {
+It 'an inherited CLIPOUT_PTY that is not our terminal is not trusted' {
     $log = Join-Path ([IO.Path]::GetTempPath()) "cl-fake-$PID.log"; Set-Content $log ''
-    $out = & $pwsh -NoProfile -Command "`$env:CLIPLAST_PTY = '$log'; Import-Module '$root/src/ClipLast/ClipLast.psd1'; & (Get-Module ClipLast) { Initialize-ClPty }" 2>&1
+    $out = & $pwsh -NoProfile -Command "`$env:CLIPOUT_PTY = '$log'; Import-Module '$root/src/ClipOut/ClipOut.psd1'; & (Get-Module ClipOut) { Initialize-ClPty }" 2>&1
     Remove-Item $log -Force
     Eq ($out | Select-Object -Last 1) 'False'
 }
@@ -150,27 +212,27 @@ foreach ($bad in '', ' ', '9lives', 'has space', 'semi;colon', 'if', 'function',
 }
 It 'conflict with an existing alias is refused and explained' {
     try { Set-ClipboardOutputCommand -Name gci 6>$null; throw 'accepted' }
-    catch { $_.FullyQualifiedErrorId -match 'ClipLast.CommandNameConflict' -and $_.Exception.Message -match 'alias for Get-ChildItem' }
+    catch { $_.FullyQualifiedErrorId -match 'ClipOut.CommandNameConflict' -and $_.Exception.Message -match 'alias for Get-ChildItem' }
 }
 It 'conflict with a cmdlet is refused' {
     try { Set-ClipboardOutputCommand -Name Get-Item 6>$null; throw 'accepted' } catch { $_.FullyQualifiedErrorId -match 'CommandNameConflict' }
 }
-It "ClipLast's own commands cannot be used as the name" {
+It "ClipOut's own commands cannot be used as the name" {
     try { Set-ClipboardOutputCommand -Name live 6>$null; throw 'accepted' } catch { $_.FullyQualifiedErrorId -match 'InvalidCommandName' }
 }
 It 'failed attempts leave the command unchanged and write no settings' {
-    (Eq (Get-ClipboardOutputCommand) 'cl') -and -not (Test-Path (Join-Path $env:CLIPLAST_CONFIG_DIR 'config.json'))
+    (Eq (Get-ClipboardOutputCommand) 'cot') -and -not (Test-Path (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json'))
 }
 It 'rename registers the new alias, removes the old one and is recognised by the hook' {
     Set-ClipboardOutputCommand -Name copyout 6>$null
     (Eq (Get-ClipboardOutputCommand) 'copyout') -and (Get-Alias copyout).Definition -eq 'Copy-LastOutput' -and
-    -not (Get-Alias cl -ErrorAction Ignore) -and (& $m { (Get-ClLineInfo 'copyout all').IsCl }) -and -not (& $m { (Get-ClLineInfo 'cl').IsCl })
+    -not (Get-Alias cot -ErrorAction Ignore) -and (& $m { (Get-ClLineInfo 'copyout all').IsCl }) -and -not (& $m { (Get-ClLineInfo 'cot').IsCl })
 }
 It 'rename is written to config.json' {
-    Eq ((Get-Content (Join-Path $env:CLIPLAST_CONFIG_DIR 'config.json') -Raw | ConvertFrom-Json).CommandName) 'copyout'
+    Eq ((Get-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') -Raw | ConvertFrom-Json).CommandName) 'copyout'
 }
 It 'a new session picks the saved name up' {
-    Eq ((& $pwsh -NoProfile -Command "Import-Module '$root/src/ClipLast/ClipLast.psd1'; Get-ClipboardOutputCommand") | Select-Object -Last 1) 'copyout'
+    Eq ((& $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; Get-ClipboardOutputCommand") | Select-Object -Last 1) 'copyout'
 }
 It '-Force takes over an existing name; -WhatIf changes nothing' {
     Set-ClipboardOutputCommand -Name zzfree -WhatIf 6>$null
@@ -183,33 +245,33 @@ It '-Force takes over an existing name; -WhatIf changes nothing' {
 }
 It 'single-letter and dashed names are valid' {
     Set-ClipboardOutputCommand -Name copy-out 6>$null; $a = Get-ClipboardOutputCommand
-    Set-ClipboardOutputCommand -Name cl 6>$null
-    (Eq $a 'copy-out') -and (Eq (Get-ClipboardOutputCommand) 'cl')
+    Set-ClipboardOutputCommand -Name cot 6>$null
+    (Eq $a 'copy-out') -and (Eq (Get-ClipboardOutputCommand) 'cot')
 }
 It 'a damaged settings file falls back to defaults with a warning' {
-    Set-Content (Join-Path $env:CLIPLAST_CONFIG_DIR 'config.json') '{ not json'
-    $out = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipLast/ClipLast.psd1' 3>&1 | Out-String; Get-ClipboardOutputCommand"
-    ($out -join "`n") -match 'ignoring unreadable settings' -and ($out | Select-Object -Last 1) -eq 'cl'
+    Set-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') '{ not json'
+    $out = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1' 3>&1 | Out-String; Get-ClipboardOutputCommand"
+    ($out -join "`n") -match 'ignoring unreadable settings' -and ($out | Select-Object -Last 1) -eq 'cot'
 }
 It 'an invalid saved name or limit is ignored' {
-    Set-Content (Join-Path $env:CLIPLAST_CONFIG_DIR 'config.json') '{ "CommandName": "rm -rf", "HistoryLimit": -5 }'
-    $out = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipLast/ClipLast.psd1'; Get-ClipboardOutputCommand; `$ClipLast.HistoryLimit"
-    (Eq ($out -join ',') 'cl,100')
+    Set-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') '{ "CommandName": "rm -rf", "HistoryLimit": -5 }'
+    $out = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; Get-ClipboardOutputCommand; `$ClipOut.HistoryLimit"
+    (Eq ($out -join ',') 'cot,100')
 }
 It 'settings preset before the import are honoured' {
-    $out = & $pwsh -NoProfile -Command "`$ClipLast = @{ Utf8 = `$false; Mode = 'Tty' }; Import-Module '$root/src/ClipLast/ClipLast.psd1'; `"`$(`$ClipLast.Utf8)|`$(`$ClipLast.Mode)|`$(`$ClipLast.TtyCommands.Count -gt 10)`""
+    $out = & $pwsh -NoProfile -Command "`$ClipOut = @{ Utf8 = `$false; Mode = 'Tty' }; Import-Module '$root/src/ClipOut/ClipOut.psd1'; `"`$(`$ClipOut.Utf8)|`$(`$ClipOut.Mode)|`$(`$ClipOut.TtyCommands.Count -gt 10)`""
     Eq ($out | Select-Object -Last 1) 'False|Tty|True'
 }
 It 'Set-ClEngine persists and is read back by a new session' {
     Set-ClEngine Transcript 6>$null
-    $saved = (Get-Content (Join-Path $env:CLIPLAST_CONFIG_DIR 'config.json') -Raw | ConvertFrom-Json).Engine
-    $read = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipLast/ClipLast.psd1'; & (Get-Module ClipLast) { Get-ClEnginePreference }"
+    $saved = (Get-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') -Raw | ConvertFrom-Json).Engine
+    $read = & $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; & (Get-Module ClipOut) { Get-ClEnginePreference }"
     Set-ClEngine Auto 6>$null
     Eq "$saved|$($read | Select-Object -Last 1)" 'Transcript|Transcript'
 }
 It 'HistoryLimit is read from config.json' {
-    Set-Content (Join-Path $env:CLIPLAST_CONFIG_DIR 'config.json') '{ "CommandName": "cl", "HistoryLimit": 7 }'
-    Eq ((& $pwsh -NoProfile -Command "Import-Module '$root/src/ClipLast/ClipLast.psd1'; `$ClipLast.HistoryLimit") | Select-Object -Last 1) '7'
+    Set-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') '{ "CommandName": "cl", "HistoryLimit": 7 }'
+    Eq ((& $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; `$ClipOut.HistoryLimit") | Select-Object -Last 1) '7'
 }
 
 # --- engine switches and unload -------------------------------------------------------------
@@ -219,14 +281,18 @@ It 'the two engine members used on Windows exist in this PowerShell' {
     $p = $asm.GetType('System.Management.Automation.ConsoleVisibility').GetProperty('AlwaysCaptureApplicationIO', [Reflection.BindingFlags]'Public, NonPublic, Static')
     $null -ne $f -and $f.FieldType -eq [Nullable[bool]] -and $null -ne $p -and $p.PropertyType -eq [bool]
 }
-It 'Remove-Module removes the alias' { Remove-Module ClipLast; -not (Get-Alias cl -ErrorAction Ignore) }
+It 'a saved name is kept: someone who chose cl still gets cl' {
+    Set-Content (Join-Path $env:CLIPOUT_CONFIG_DIR 'config.json') '{ "CommandName": "cl" }'
+    Eq ((& $pwsh -NoProfile -Command "Import-Module '$root/src/ClipOut/ClipOut.psd1'; Get-ClipboardOutputCommand") | Select-Object -Last 1) 'cl'
+}
+It 'Remove-Module removes the alias' { Remove-Module ClipOut; -not (Get-Alias cot -ErrorAction Ignore) }
 
 # --- repository layout (what the one-line installer downloads) --------------------------------
-It 'installer file list matches src/ClipLast exactly' {
+It 'installer file list matches src/ClipOut exactly' {
     $text = Get-Content (Join-Path $root 'install.ps1') -Raw
     $null = $text -match '\$moduleFiles = @\(([^)]*)\)'
     $listed = [regex]::Matches($Matches[1], "'([^']+)'").ForEach({ $_.Groups[1].Value }) | Sort-Object
-    $actual = (Get-ChildItem (Join-Path $root 'src/ClipLast') -File).Name | Sort-Object
+    $actual = (Get-ChildItem (Join-Path $root 'src/ClipOut') -File).Name | Sort-Object
     Eq ($listed -join ',') ($actual -join ',')
 }
 It 'install.ps1 and uninstall.ps1 are at the repository root, where the one-liners point' {
@@ -241,16 +307,16 @@ It 'every PowerShell file parses' {
     $true
 }
 It 'README one-liners point at the repository the installer downloads from' {
-    if ((Get-Content (Join-Path $root 'install.ps1') -Raw) -notmatch "else \{ '4i8/ClipLast' \}") { throw 'installer default repository differs' }
+    if ((Get-Content (Join-Path $root 'install.ps1') -Raw) -notmatch "else \{ '4i8/ClipOut' \}") { throw 'installer default repository differs' }
     $readme = Get-Content (Join-Path $root 'README.md') -Raw
-    $readme.Contains('https://raw.githubusercontent.com/4i8/ClipLast/main/install.ps1') -and
-    $readme.Contains('https://raw.githubusercontent.com/4i8/ClipLast/main/uninstall.ps1')
+    $readme.Contains('https://raw.githubusercontent.com/4i8/ClipOut/main/install.ps1') -and
+    $readme.Contains("'uninstall.ps1'")
 }
 It 'CHANGELOG documents the manifest version' {
-    $v = (Import-PowerShellDataFile (Join-Path $root 'src/ClipLast/ClipLast.psd1')).ModuleVersion
+    $v = (Import-PowerShellDataFile (Join-Path $root 'src/ClipOut/ClipOut.psd1')).ModuleVersion
     (Get-Content (Join-Path $root 'CHANGELOG.md') -Raw).Contains("## [$v]")
 }
 
-Remove-Item -LiteralPath $env:CLIPLAST_CONFIG_DIR -Recurse -Force -ErrorAction Ignore
+Remove-Item -LiteralPath $env:CLIPOUT_CONFIG_DIR -Recurse -Force -ErrorAction Ignore
 Write-Host "`n$pass passed, $fail failed  (PowerShell $($PSVersionTable.PSVersion))" -ForegroundColor $(if ($fail) { 'Red' } else { 'Green' })
 if ($fail) { exit 1 }

@@ -13,7 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = tempfile.mkdtemp(prefix="clhome-")
 CLIP = os.path.join(HOME, "clip.txt")
 PROFILE = os.path.join(HOME, ".config/powershell/Microsoft.PowerShell_profile.ps1")
-MODULE = os.path.join(HOME, ".local/share/powershell/Modules/ClipLast")
+MODULE = os.path.join(HOME, ".local/share/powershell/Modules/ClipOut")
 SESSION = "clinstall"
 
 sock = socket.socket(); sock.bind(("127.0.0.1", 0)); PORT = sock.getsockname()[1]; sock.close()
@@ -25,6 +25,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 USER_PROFILE = textwrap.dedent(f"""\
     # existing user configuration
     Import-Module PSReadLine
+    Set-PSReadLineOption -EditMode Windows
     function prompt {{ "PS> " }}
     function global:Set-Clipboard {{ param($Value) [IO.File]::WriteAllText('{CLIP}', ($Value -join "`n")) }}
     $env:MY_SETTING = 'keep me'
@@ -33,9 +34,9 @@ os.makedirs(os.path.dirname(PROFILE))
 open(PROFILE, "w").write(USER_PROFILE)
 
 ENV = dict(os.environ, HOME=HOME, NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
-           POWERSHELL_TELEMETRY_OPTOUT="1", CLIPLAST_BASE_URL=BASE,
-           CLIPLAST_DATA_DIR=os.path.join(HOME, "cl-data"))
-for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CLIPLAST_CONFIG_DIR"):
+           POWERSHELL_TELEMETRY_OPTOUT="1", CLIPOUT_BASE_URL=BASE,
+           CLIPOUT_DATA_DIR=os.path.join(HOME, "cl-data"))
+for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CLIPOUT_CONFIG_DIR"):
     ENV.pop(k, None)
 
 
@@ -50,7 +51,7 @@ def new_window(_retry=True):
     tmux("new-session", "-d", "-s", SESSION + "-keep", "sleep 3600")
     tmux("kill-session", "-t", SESSION)
     envs = " ".join(f"{k}='{v}'" for k, v in ENV.items() if k in
-                    ("HOME", "NO_PROXY", "no_proxy", "POWERSHELL_TELEMETRY_OPTOUT", "CLIPLAST_BASE_URL", "CLIPLAST_DATA_DIR"))
+                    ("HOME", "NO_PROXY", "no_proxy", "POWERSHELL_TELEMETRY_OPTOUT", "CLIPOUT_BASE_URL", "CLIPOUT_DATA_DIR"))
     tmux("new-session", "-d", "-s", SESSION, "-x", "140", "-y", "40", f"env {envs} {PWSH} -NoLogo")
     end = time.time() + 30          # wait for the first prompt instead of guessing a delay
     while time.time() < end and "PS>" not in screen():
@@ -78,11 +79,55 @@ def run(line, timeout=40):
     raise RuntimeError("prompt did not come back (line: " + line + ")\n[" + screen()[-1500:] + "]\nsessions: " + tmux("ls"))
 
 
+def wait_prompt(timeout=40):
+    end = time.time() + timeout
+    while time.time() < end:
+        lines = [l for l in screen().split("\n") if l.strip()]
+        if lines and lines[-1].rstrip() == "PS>":
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def start(line):
+    """Type a line and press Enter, without waiting for the prompt (the installer asks questions)."""
+    tmux("send-keys", "-t", SESSION, "-l", "--", line)
+    tmux("send-keys", "-t", SESSION, "Enter")
+
+
+def wait_for(text, timeout=40):
+    end = time.time() + timeout
+    while time.time() < end:
+        if text in tail(8):
+            time.sleep(0.4)
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def key(name):
+    tmux("send-keys", "-t", SESSION, name)
+    time.sleep(0.15)
+
+
+def type_text(text):
+    tmux("send-keys", "-t", SESSION, "-l", "--", text)
+
+
+def press(name, settle=0.9):
+    """Press a shortcut at the prompt; return what landed on the clipboard (or None)."""
+    if os.path.exists(CLIP):
+        os.remove(CLIP)
+    tmux("send-keys", "-t", SESSION, name)
+    time.sleep(settle)
+    return open(CLIP).read() if os.path.exists(CLIP) else None
+
+
 def tail(n=8):
     return "\n".join([l for l in screen().split("\n") if l.strip()][-n:])
 
 
-def copy(command="cl"):
+def copy(command="cot"):
     if os.path.exists(CLIP):
         os.remove(CLIP)
     run(command)
@@ -106,15 +151,28 @@ def profile():
 try:
     # 1. fresh install with the documented one-liner
     new_window()
-    run("cl")
-    check("before install: no cl command", "is not recognized" in tail(), tail())
-    run(f"irm {BASE}/install.ps1 | iex")
-    out = tail(10)
-    check("fresh install via `irm | iex` succeeds", "is installed." in out and "Module installed" in out, out)
+    run("cot")
+    check("before install: no cot command", "is not recognized" in tail(), tail())
+    start(f"irm {BASE}/install.ps1 | iex")
+    check("first install in a terminal asks for the command name, filled in with cot",
+          wait_for("Enter to accept") and "? Command name  cot  Enter to accept, or edit it" in tail(2), tail(4))
+    key("Enter")
+    asked = wait_for("No shortcuts")
+    q = tail(5)
+    check("the answer collapses to one ticked line", "\u2714 Command name  cot" in q, q)
+    check("then one list for the shortcuts, the defaults first and selected",
+          asked and "? Keyboard shortcuts" in q and "\u276f Use Alt+C and Alt+O" in q and "    Choose my own keys" in q and "    No shortcuts" in q, q)
+    key("Enter")
+    wait_prompt()
+    out = tail(12)
+    check("Enter twice finishes the install with the defaults", "is installed." in out and "\u2714 Keyboard shortcuts  Alt+C copies the last output, Alt+O copies everything" in out
+          and "Shortcuts: Alt+C copies the last output, Alt+O copies everything." in out, out)
+    out = screen()
+    check("fresh install via `irm | iex` succeeds", "is installed." in out and "Module installed" in out, tail(14))
     check("installer says it is active in this window", "It is active in this window" in out, out)
-    check("module files landed in the user module folder", os.path.exists(os.path.join(MODULE, "ClipLast.psd1")))
+    check("module files landed in the user module folder", os.path.exists(os.path.join(MODULE, "ClipOut.psd1")))
     check("profile: one marked block at the top, then the original content untouched",
-          profile().endswith(USER_PROFILE) and profile().startswith("# >>> ClipLast >>>") and profile().count("Import-Module ClipLast") == 1, profile())
+          profile().endswith(USER_PROFILE) and profile().startswith("# >>> ClipOut >>>") and profile().count("Import-Module ClipOut") == 1, profile())
     run("(Get-ClState).Engine")
     check("the window that ran the installer is not re-hosted: it uses the transcript engine", tail(2).split("\n")[0].strip() == "Transcript", tail(3))
     run("/bin/echo right-away")
@@ -128,18 +186,20 @@ try:
     run("$env:MY_SETTING")
     check("new window: user's own profile settings still load", "keep me" in tail(3), tail())
     run("/bin/echo v24.14.0")
-    check("new window: cl copies the last output", copy() == "v24.14.0", tail())
+    check("new window: cot copies the last output", copy() == "v24.14.0", tail())
+    check("new window: Alt+C copies the last output", press("M-c") == "v24.14.0", tail())
     run("Get-Location")
     loc = copy() or ""
-    check("new window: cl with a PowerShell command", loc.startswith("Path\n----\n/"), repr(loc))
-    got = copy("cl all")
-    check("new window: cl all", got == f"PS> $env:MY_SETTING\nkeep me\n\nPS> /bin/echo v24.14.0\nv24.14.0\n\nPS> Get-Location\n{loc}", repr(got))
+    check("new window: cot with a PowerShell command", loc.startswith("Path\n----\n/"), repr(loc))
+    got = copy("cot all")
+    check("new window: cot all", got == f"PS> $env:MY_SETTING\nkeep me\n\nPS> /bin/echo v24.14.0\nv24.14.0\n\nPS> Get-Location\n{loc}", repr(got))
 
     # 3. repeated install = update, no duplicate profile entry
     before = profile()
     run(f"irm {BASE}/install.ps1 | iex")
+    check("an update asks nothing", "Command name" not in tail(10) and "Keyboard shortcuts" not in tail(10), tail(10))
     check("second install reports an update and leaves the profile alone",
-          "Module updated" in tail(10) and "Profile already loads ClipLast" in tail(10) and profile() == before, tail(10))
+          "Module updated" in tail(10) and "Profile already loads ClipOut" in tail(10) and profile() == before, tail(10))
     check("updating in the window that is being recorded raises no error",
           "Remove-Item" not in screen() and "being used by another process" not in screen(), tail(14))
     run("/bin/echo after-update")
@@ -148,7 +208,7 @@ try:
     check("after updating in a recorded window the recorder is still in use", tail(2).split("\n")[0].strip() == "Pty", tail(3))
     run("python3 -c \"import sys; print(sys.stdout.isatty())\"")
     check("programs still see a real terminal after the update", copy() == "True", tail())
-    run("Import-Module ClipLast -Force")
+    run("Import-Module ClipOut -Force")
     run("/bin/echo forced")
     check("Import-Module -Force in a live window keeps working", copy() == "forced", tail())
 
@@ -160,7 +220,7 @@ try:
     run("/bin/echo custom-persisted")
     check("renamed command survives a new window", copy("copyout") == "custom-persisted", tail())
     check("renamed command: `copyout all`", (copy("copyout all") or "").endswith("PS> /bin/echo custom-persisted\ncustom-persisted"), tail())
-    run("cl")
+    run("cot")
     check("old name is not defined in the new window", "is not recognized" in tail(), tail())
     run(f"irm {BASE}/install.ps1 | iex")
     new_window()
@@ -193,25 +253,89 @@ try:
     # 5. uninstall with the documented one-liner
     run(f"irm {BASE}/uninstall.ps1 | iex")
     out = tail(10)
-    check("uninstall via `irm | iex` succeeds", "ClipLast is uninstalled." in out, out)
+    check("uninstall via `irm | iex` succeeds", "ClipOut is uninstalled." in out, out)
     check("uninstall: profile is exactly the user's original", profile() == USER_PROFILE, profile())
     check("uninstall: module folder is gone", not os.path.exists(MODULE))
-    check("uninstall: settings are gone", not os.path.exists(os.path.join(HOME, ".config/ClipLast/config.json")))
+    check("uninstall: settings are gone", not os.path.exists(os.path.join(HOME, ".config/ClipOut/config.json")))
     run("copyout")
     check("uninstall: command is gone from the window that ran it", "is not recognized" in tail(), tail())
     new_window()
     run("$env:MY_SETTING")
-    check("after uninstall a new window starts cleanly with the user's profile", "keep me" in tail(3) and "ClipLast" not in screen(), screen()[-400:])
-    run("cl")
-    check("after uninstall: no cl", "is not recognized" in tail(), tail())
+    check("after uninstall a new window starts cleanly with the user's profile", "keep me" in tail(3) and "ClipOut" not in screen(), screen()[-400:])
+    run("cot")
+    check("after uninstall: no cot", "is not recognized" in tail(), tail())
 
-    # 6. reinstall, with a name chosen at install time
-    run(f"$env:CLIPLAST_COMMAND = 'c'; irm {BASE}/install.ps1 | iex")
-    check("reinstall succeeds", "is installed." in tail(10) and "Module installed" in tail(10), tail(10))
+    # 6. reinstall, with a name chosen at install time: only the shortcuts are asked
+    start(f"$env:CLIPOUT_COMMAND = 'c'; irm {BASE}/install.ps1 | iex")
+    asked = wait_for("No shortcuts")
+    check("a name given up front is not asked for again", asked and "Command name" not in tail(6), tail(8))
+    key("Down"); key("Down"); time.sleep(0.4)
+    check("the arrow keys move the selection", "\u276f No shortcuts" in tail(4) and "    Use Alt+C and Alt+O" in tail(4), tail(5))
+    key("Enter")
+    wait_prompt()
+    check("reinstall succeeds", "is installed." in tail(10) and "Module installed" in screen(), tail(10))
+    check("choosing no shortcuts is reported", "\u2714 Keyboard shortcuts  none" in tail(10) and "Shortcuts are off." in tail(10), tail(10))
     new_window()
     run("/bin/echo again")
-    check("reinstall: command name chosen through CLIPLAST_COMMAND", copy("c") == "again", tail())
-    check("reinstall: one profile entry", profile().count("Import-Module ClipLast") == 1, profile())
+    check("reinstall: command name chosen through CLIPOUT_COMMAND", copy("c") == "again", tail())
+    check("reinstall: one profile entry", profile().count("Import-Module ClipOut") == 1, profile())
+    check("no shortcuts: Alt+C copies nothing in a new window", press("M-c") is None, tail())
+    key("Escape")
+    run("$env:CLIPOUT_COMMAND = $null")
+
+    # 7. -Configure asks again: edit the name, press my own keys
+    start(f"& ([scriptblock]::Create((irm {BASE}/install.ps1))) -Configure")
+    check("-Configure shows the current name", wait_for("Enter to accept") and "? Command name  c  Enter to accept" in tail(2), tail(4))
+    key("BSpace"); type_text("copy"); key("Enter"); time.sleep(0.6)
+    check("a name that is already a command is refused with the reason", "'copy' already exists here (alias for Copy-Item)" in tail(2), tail(4))
+    key("BSpace"); type_text("out"); time.sleep(0.3)
+    check("the name can be edited in place", "? Command name  copout" in tail(3), tail(4))
+    key("Enter"); wait_for("No shortcuts"); key("Down"); key("Enter")
+    check("choosing my own keys asks for the first one", wait_for("press the keys") and "? Copy the last output  press the keys, or Enter for Alt+C" in tail(2), tail(4))
+    key("x"); time.sleep(0.4)
+    check("a plain letter is not accepted as a shortcut", "Hold Ctrl or Alt" in tail(2), tail(4))
+    key("C-r"); time.sleep(0.4)
+    check("a key PowerShell already uses is not accepted", "Ctrl+R already runs ReverseSearchHistory" in tail(2), tail(4))
+    key("C-g"); time.sleep(0.4)
+    check("pressing a free key takes it", "\u2714 Copy the last output  Ctrl+G" in tail(3) and "? Copy everything  press the keys, or Enter for Alt+O" in tail(3), tail(4))
+    key("C-g"); time.sleep(0.4)
+    check("the second key must differ from the first", "Ctrl+G is the other shortcut" in tail(2), tail(4))
+    key("M-g")
+    wait_prompt()
+    out = tail(12)
+    check("-Configure finishes and reports the choices", "is installed." in out and "\u2714 Copy everything  Alt+G" in out
+          and "Shortcuts: Ctrl+G copies the last output, Alt+G copies everything." in out and "type: copout" in out, out)
+    run("/bin/echo same-window")
+    check("the chosen keys work at once in the same window", press("C-g") == "same-window", tail())
+    new_window()
+    run("/bin/echo first"); run("/bin/echo second")
+    check("new window: the chosen name", copy("copout") == "second", tail())
+    check("new window: my key for the last output", press("C-g") == "second", tail())
+    check("new window: my key for everything", press("M-g") == "PS> /bin/echo first\nfirst\n\nPS> /bin/echo second\nsecond", tail())
+    check("new window: the default keys are not taken", press("M-c") is None, tail())
+    key("Escape")
+
+    # 8. coming from ClipLast, the earlier name
+    run(f"irm {BASE}/uninstall.ps1 | iex")
+    old_mod = os.path.join(HOME, ".local/share/powershell/Modules/ClipLast/0.3.1")
+    os.makedirs(old_mod); open(os.path.join(old_mod, "ClipLast.psd1"), "w").write("@{ ModuleVersion = '0.3.1' }\n")
+    os.makedirs(os.path.join(HOME, ".config/ClipLast"))
+    open(os.path.join(HOME, ".config/ClipLast/config.json"), "w").write('{ "CommandName": "cl", "HistoryLimit": 55 }')
+    open(PROFILE, "w").write("# >>> ClipLast >>>\nImport-Module ClipLast\n# <<< ClipLast <<<\n" + USER_PROFILE)
+    start(f"irm {BASE}/install.ps1 | iex")
+    check("coming from ClipLast: the questions are asked, with cot filled in", wait_for("Enter to accept") and "? Command name  cot  " in tail(2), tail(4))
+    key("Enter"); wait_for("No shortcuts"); key("Enter"); wait_prompt()
+    check("coming from ClipLast: it is replaced", "ClipLast (the earlier name) was removed" in screen() and "is installed." in tail(10), tail(14))
+    check("coming from ClipLast: profile holds the ClipOut block and the user's lines only", profile() == "# >>> ClipOut >>>\nImport-Module ClipOut\n# <<< ClipOut <<<\n" + USER_PROFILE, profile())
+    check("coming from ClipLast: old module and settings are gone",
+          not os.path.exists(os.path.join(HOME, ".local/share/powershell/Modules/ClipLast")) and not os.path.exists(os.path.join(HOME, ".config/ClipLast")))
+    new_window()
+    check("coming from ClipLast: a new window starts without errors", "ClipLast" not in screen() and "rror" not in screen(), screen()[-600:])
+    run("/bin/echo moved")
+    check("coming from ClipLast: cot works", copy() == "moved", tail())
+    check("coming from ClipLast: Alt+C works", press("M-c") == "moved", tail())
+    run("$ClipOut.HistoryLimit")
+    check("coming from ClipLast: the history limit came along", tail(2).split("\n")[0].strip() == "55", tail(3))
 finally:
     server.terminate()
     tmux("kill-session", "-t", SESSION)

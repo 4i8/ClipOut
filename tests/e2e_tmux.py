@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""End-to-end tests for ClipLast: drives a REAL interactive pwsh (PSReadLine and
-all) inside tmux, types commands, types `cl`, and checks what reached the clipboard.
+"""End-to-end tests for ClipOut: drives a REAL interactive pwsh (PSReadLine and
+all) inside tmux, types commands, types `cot`, and checks what reached the clipboard.
 
 Linux/macOS only (needs tmux). Set-Clipboard is replaced by a function that writes
 to a file, because a headless box has no clipboard.
@@ -16,19 +16,19 @@ PWSH = sys.argv[1] if len(sys.argv) > 1 else "pwsh"
 ENGINE = (sys.argv[2] if len(sys.argv) > 2 else "pty").lower()
 PTY = ENGINE == "pty"
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODULE = os.path.join(os.path.dirname(HERE), "src", "ClipLast", "ClipLast.psd1")
+MODULE = os.path.join(os.path.dirname(HERE), "src", "ClipOut", "ClipOut.psd1")
 WORK = tempfile.mkdtemp(prefix="cltest-")
 CLIP = os.path.join(WORK, "clip.txt")
 SESSION = "cltest"
 
 open(os.path.join(WORK, "profile.ps1"), "w").write(textwrap.dedent(f"""
     function prompt {{ "PS> " }}
-    $env:CLIPLAST_CONFIG_DIR = '{WORK}/config'
-    $env:CLIPLAST_ENGINE = '{"Pty" if PTY else "Transcript"}'
+    $env:CLIPOUT_CONFIG_DIR = '{WORK}/config'
+    $env:CLIPOUT_ENGINE = '{"Pty" if PTY else "Transcript"}'
     function global:Set-Clipboard {{ param($Value) [IO.File]::WriteAllText('{CLIP}', ($Value -join "`n")) }}
     Set-Location '{WORK}'
     Import-Module '{MODULE}'
-    # What real profiles do AFTER the ClipLast block (it sits at the top): import
+    # What real profiles do AFTER the ClipOut block (it sits at the top): import
     # PSReadLine again, which re-defines the global PSConsoleHostReadLine, and let a
     # theme replace the prompt function.
     Import-Module PSReadLine
@@ -85,7 +85,7 @@ def clip():
         return None
 
 
-def cl(command="cl"):
+def cl(command="cot"):
     """Type the clipboard command; return (clipboard-or-None, message it printed)."""
     if os.path.exists(CLIP):
         os.remove(CLIP)
@@ -198,7 +198,7 @@ check("cl three times in a row copies the same output", a == b == c == "keep-me"
 case("no output -> Nothing to copy!, clipboard untouched", ["$quiet = 1"], None, message="Nothing to copy!")
 case("output is found again after an empty command", ["/bin/echo back"], "back")
 got = case("cl -PassThru also copies", ["/bin/echo pt"], "pt")
-run("$r = cl -PassThru")
+run("$r = cot -PassThru")
 run('"r=[$r]"')
 got, _ = cl()
 check("cl -PassThru returns the text; a line that only *contains* cl is a normal command", got == "r=[pt]", repr(got))
@@ -231,37 +231,37 @@ check("recovers after the user runs Stop-Transcript", got == "recovered", repr(g
 run("Clear-ClipboardOutputHistory")
 got, msg = cl()
 check("after Clear-ClipboardOutputHistory there is nothing to copy", got is None and msg == "Nothing to copy!", f"{got!r} {msg!r}")
-got, msg = cl("cl all")
-check("`cl all` on an empty history -> Nothing to copy!", got is None and msg == "Nothing to copy!", f"{got!r} {msg!r}")
+got, msg = cl("cot all")
+check("`cot all` on an empty history -> Nothing to copy!", got is None and msg == "Nothing to copy!", f"{got!r} {msg!r}")
 
 run("/bin/echo one"); run("$q = 5"); run("Get-Location")
 last, _ = cl()
 ALL = f"PS> /bin/echo one\none\n\nPS> $q = 5\n\nPS> Get-Location\nPath\n----\n{WORK}"
-got, msg = cl("cl all")
-check("`cl all` copies every command in order, with boundaries", got == ALL and msg == "Copied!", f"{got!r} {msg!r}")
-check("`cl all` reports how much it copied", "(3 commands, 9 lines)" in tail(), tail())
-got2, _ = cl("cl all")
-check("`cl all` twice is identical (clipboard commands are never part of history)", got2 == ALL, repr(got2))
+got, msg = cl("cot all")
+check("`cot all` copies every command in order, with boundaries", got == ALL and msg == "Copied!", f"{got!r} {msg!r}")
+check("`cot all` reports how much it copied", "(3 commands, 9 lines)" in tail(), tail())
+got2, _ = cl("cot all")
+check("`cot all` twice is identical (clipboard commands are never part of history)", got2 == ALL, repr(got2))
 got, _ = cl()
-check("`cl` after `cl all` is still the last command only", got == last == f"Path\n----\n{WORK}", repr(got))
-got, _ = cl("cl all -NoCommand")
-check("`cl all -NoCommand` is outputs only", got == f"one\n\nPath\n----\n{WORK}", repr(got))
+check("`cot` after `cot all` is still the last command only", got == last == f"Path\n----\n{WORK}", repr(got))
+got, _ = cl("cot all -NoCommand")
+check("`cot all -NoCommand` is outputs only", got == f"one\n\nPath\n----\n{WORK}", repr(got))
 run("1..2 |\n  ForEach-Object { \"m$_\" }")
-got, _ = cl("cl all")
-check("`cl all` shows multi-line commands with >> continuation",
+got, _ = cl("cot all")
+check("`cot all` shows multi-line commands with >> continuation",
       got is not None and got.endswith("PS> 1..2 |\n>>   ForEach-Object { \"m$_\" }\nm1\nm2"), repr(got))
-run("cl bogus", wait=True)
+run("cot bogus", wait=True)
 check("unknown argument is rejected, not silently treated as `last`", "bogus" in tail(8) and "Copied!" not in tail(3), tail(8))
 
 run("Clear-ClipboardOutputHistory")
-run("$ClipLast.HistoryLimit = 2")
+run("$ClipOut.HistoryLimit = 2")
 run("/bin/echo a"); run("/bin/echo b"); run("/bin/echo c")
-got, msg = cl("cl all")
+got, msg = cl("cot all")
 check("history limit: only the newest N commands are kept",
       got == "PS> /bin/echo b\nb\n\nPS> /bin/echo c\nc", repr(got))
 check("history limit: the drop is announced, never silent",
       "2 older commands not included" in tail() and "last 2" in tail(), tail())
-run("$ClipLast.HistoryLimit = 100")
+run("$ClipOut.HistoryLimit = 100")
 run("Clear-ClipboardOutputHistory")
 
 # --- choosing the command name ----------------------------------------------------
@@ -274,16 +274,16 @@ check("rename: existing alias is a conflict", "already in use (alias for Get-Chi
 run("Set-ClipboardOutputCommand -Name ls")
 check("rename: existing program is a conflict", "already in use" in tail(8) and "program" in tail(8), tail(8))
 run("Get-ClipboardOutputCommand")
-check("rename: failed attempts change nothing", tail(2).split("\n")[0].strip() == "cl", tail(3))
+check("rename: failed attempts change nothing", tail(2).split("\n")[0].strip() == "cot", tail(3))
 
 run("Set-ClipboardOutputCommand -Name copyout")
-check("rename: confirmation", "Clipboard command: cl -> copyout" in tail(3), tail(3))
+check("rename: confirmation", "Clipboard command: cot -> copyout" in tail(3), tail(3))
 run("/bin/echo renamed")
 got, msg = cl("copyout")
 check("rename: new name works immediately", got == "renamed" and msg == "Copied!", f"{got!r} {msg!r}")
 got, msg = cl("copyout all")
 check("rename: `copyout all` works", got is not None and got.endswith("PS> /bin/echo renamed\nrenamed"), repr(got))
-run("cl")
+run("cot")
 check("rename: old name is gone", "is not recognized" in tail(8), tail(8))
 
 run("exit", wait=False); time.sleep(1); start()
@@ -292,7 +292,7 @@ check("rename: persists into a new session", tail(2).split("\n")[0].strip() == "
 run("/bin/echo persisted")
 got, msg = cl("copyout")
 check("rename: new session copies with the chosen name", got == "persisted", repr(got))
-run("Set-ClipboardOutputCommand cl")
+run("Set-ClipboardOutputCommand cot")
 run("/bin/echo back-to-cl")
 got, _ = cl()
 check("rename: switching back to cl", got == "back-to-cl", repr(got))
@@ -345,6 +345,60 @@ if PTY:
     case("output taller than the window (300 lines) with colours", ["1..300 | ForEach-Object { \"$($PSStyle.Foreground.Green)row $_$($PSStyle.Reset)\" }"],
          "\n".join(f"row {i}" for i in range(1, 301)))
 
+# --- keyboard shortcuts ---------------------------------------------------------------
+def press(key, settle=0.8):
+    """Press a key chord at the prompt; return (clipboard-or-None, screen tail)."""
+    if os.path.exists(CLIP):
+        os.remove(CLIP)
+    tmux("send-keys", "-t", SESSION, key)
+    time.sleep(settle)
+    return clip(), tail(6)
+
+run("(Get-ClipOutKey | ForEach-Object { \"$($_.Key)=$($_.Active)\" }) -join ','")
+check("shortcuts: in Emacs mode Alt+c already does something, so only Alt+o is taken", tail(2).split("\n")[0].strip() == "Alt+c=False,Alt+o=True", tail(3))
+run("Set-PSReadLineOption -EditMode Windows")      # the Windows key map; this wipes custom bindings
+run("(Get-ClipOutKey | ForEach-Object { \"$($_.Key)=$($_.Active)\" }) -join ','")
+check("shortcuts: in Windows mode both are bound, and they survive the reset of the key map", tail(2).split("\n")[0].strip() == "Alt+c=True,Alt+o=True", tail(3))
+run("Clear-ClipboardOutputHistory")
+run("/bin/echo key-one")
+got, scr = press("M-c")
+check("Alt+C copies the last output straight from the prompt", got == "key-one" and "Copied!" in scr, f"{got!r}\n{scr}")
+got, scr = press("M-c")
+check("Alt+C again copies the same output", got == "key-one", f"{got!r}\n{scr}")
+got, scr = press("M-C")
+check("the upper-case letter (Caps Lock, Shift) works as well", got == "key-one", f"{got!r}\n{scr}")
+got, scr = press("M-O")
+check("...for the copy-everything key too", got is not None and got.endswith("key-one"), f"{got!r}\n{scr}")
+run("/bin/echo key-two")
+tmux("send-keys", "-t", SESSION, "-l", "--", "/bin/echo hal")       # a half-typed line
+time.sleep(0.3)
+got, scr = press("M-c")
+check("Alt+C with a half-typed line copies, and keeps the line", got == "key-two" and scr.rstrip().endswith("/bin/echo hal"), f"{got!r}\n{scr}")
+run("f")                                                              # finish the line: /bin/echo half
+got, _ = cl()
+check("...the finished line then runs normally and is captured", got == "half", repr(got))
+got, scr = press("M-o")
+check("Alt+O copies everything", got == "PS> /bin/echo key-one\nkey-one\n\nPS> /bin/echo key-two\nkey-two\n\nPS> /bin/echo half\nhalf", f"{got!r}\n{scr}")
+got, _ = cl("cot all")
+check("the shortcuts never become part of the history", got is not None and "Copied" not in got and got.count("PS> ") == 3, repr(got))
+run("Set-ClipOutKey -Last Ctrl+g -All Alt+g | Out-Null")
+run("/bin/echo remapped")
+got, scr = press("C-g")
+got_old, _ = press("M-c")
+tmux("send-keys", "-t", SESSION, "Escape")          # an unbound key types a control character: clear the line
+check("shortcuts can be changed; the old key is released", got == "remapped" and got_old is None, f"{got!r} {got_old!r}\n{scr}")
+run("Set-ClipOutKey -Disable | Out-Null")
+got, scr = press("C-g")
+tmux("send-keys", "-t", SESSION, "Escape")
+check("shortcuts can be switched off", got is None, f"{got!r}\n{scr}")
+run("Set-PSReadLineKeyHandler -Chord Alt+c -Function AcceptLine")    # the user's own binding
+run("Set-ClipOutKey -Default | Out-Null")
+run("(Get-ClipOutKey | ForEach-Object { \"$($_.Key)=$($_.Active)\" }) -join ','")
+check("a key the user already bound is never taken", tail(2).split("\n")[0].strip() == "Alt+c=False,Alt+o=True", tail(3))
+run("Remove-PSReadLineKeyHandler -Chord Alt+c")
+run("Set-ClipOutKey -Default | Out-Null")
+run("Clear-ClipboardOutputHistory")
+
 # --- terminal-mode decisions (what Windows would run attached to the console) -----
 decide = {
     "vim notes.txt": True, "node": True, "node -v": False, "python": True, "python script.py": False,
@@ -355,7 +409,7 @@ decide = {
 }
 bad = []
 for line, want in decide.items():
-    run(f"(& (Get-Module ClipLast) {{ Get-ClLineInfo $args[0] }} '{line}').Tty")
+    run(f"(& (Get-Module ClipOut) {{ Get-ClLineInfo $args[0] }} '{line}').Tty")
     lines = [l for l in screen().split("\n") if l.strip()]
     if lines[-2].strip() != str(want):
         bad.append(f"{line!r}: wanted {want}, got {lines[-2].strip()}")

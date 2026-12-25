@@ -1,24 +1,24 @@
 <#
 .SYNOPSIS
-    Removes ClipLast for the current user.
+    Removes ClipOut for the current user.
 
 .DESCRIPTION
     One line:
 
-        irm https://raw.githubusercontent.com/4i8/ClipLast/main/uninstall.ps1 | iex
+        irm https://raw.githubusercontent.com/4i8/ClipOut/main/uninstall.ps1 | iex
 
     Or, from an installed copy:
 
-        & (Join-Path (Get-Module ClipLast -ListAvailable)[0].ModuleBase 'uninstall.ps1')
+        & (Join-Path (Get-Module ClipOut -ListAvailable)[0].ModuleBase 'uninstall.ps1')
 
-    Removes the marked block from the profile (and a bare "Import-Module ClipLast"
+    Removes the marked block from the profile (and a bare "Import-Module ClipOut"
     line from a manual install), the module folder, the settings and the session
     transcripts. Nothing else in the profile is changed.
 
 .PARAMETER KeepSettings
     Keep config.json (the chosen command name and history limit).
 .PARAMETER ModuleRoot
-    Modules folder ClipLast was installed into, if not the default.
+    Modules folder ClipOut was installed into, if not the default.
 .PARAMETER ProfilePath
     Profile to clean, if not the default.
 #>
@@ -31,11 +31,11 @@ param(
 
 $script:ClUninstallOk = & {
     $ErrorActionPreference = 'Stop'
-    $beginMark = '# >>> ClipLast >>>'
-    $endMark = '# <<< ClipLast <<<'
+    $beginMark = '# >>> ClipOut >>>'
+    $endMark = '# <<< ClipOut <<<'
     function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -ForegroundColor $Color }
 
-    Say 'Removing ClipLast...' Cyan
+    Say 'Removing ClipOut...' Cyan
     $problems = 0
 
     if (-not $ModuleRoot) {
@@ -61,14 +61,14 @@ $script:ClUninstallOk = & {
             # the block and its own line break; everything around it stays as it is
             $new = [regex]::Replace($text, "[ \t]*$b[\s\S]*?$e[ \t]*(\r?\n|$)", '')
             # a bare line from the manual instructions
-            $new = [regex]::Replace($new, "(?m)^[ \t]*Import-Module[ \t]+ClipLast[ \t]*(#[^\r\n]*)?(\r?\n|$)", '')
+            $new = [regex]::Replace($new, "(?m)^[ \t]*Import-Module[ \t]+ClipOut[ \t]*(#[^\r\n]*)?(\r?\n|$)", '')
             if ($new -ne $text) {
-                Copy-Item -LiteralPath $ProfilePath -Destination "$ProfilePath.cliplast-backup" -Force
+                Copy-Item -LiteralPath $ProfilePath -Destination "$ProfilePath.clipout-backup" -Force
                 [IO.File]::WriteAllText($ProfilePath, $new, [Text.UTF8Encoding]::new($bom))
                 Say "  Profile cleaned: $ProfilePath"
             }
             else {
-                Say "  Profile has no ClipLast entry: $ProfilePath"
+                Say "  Profile has no ClipOut entry: $ProfilePath"
             }
         }
         else {
@@ -77,40 +77,40 @@ $script:ClUninstallOk = & {
     }
     catch {
         $problems++
-        Write-Host "  Could not clean the profile ($($_.Exception.Message)). Remove the ClipLast lines from $ProfilePath yourself." -ForegroundColor Yellow
+        Write-Host "  Could not clean the profile ($($_.Exception.Message)). Remove the ClipOut lines from $ProfilePath yourself." -ForegroundColor Yellow
     }
 
     # --- this session -------------------------------------------------------------
     $configDir = $null; $dataDir = $null
-    $loaded = Get-Module ClipLast
+    $loaded = Get-Module ClipOut
     if ($loaded) {
         try { $configDir = & $loaded { Get-ClConfigDir }; $dataDir = & $loaded { Get-ClDataDir } } catch { }
-        Remove-Module ClipLast -Force -ErrorAction Ignore
+        Remove-Module ClipOut -Force -ErrorAction Ignore
         Say '  Unloaded from this window.'
     }
     if (-not $configDir) {
-        $configDir = if ($env:CLIPLAST_CONFIG_DIR) { $env:CLIPLAST_CONFIG_DIR }
-        elseif ($IsWindows) { Join-Path $env:APPDATA 'ClipLast' }
-        else { Join-Path $(if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }) 'ClipLast' }
+        $configDir = if ($env:CLIPOUT_CONFIG_DIR) { $env:CLIPOUT_CONFIG_DIR }
+        elseif ($IsWindows) { Join-Path $env:APPDATA 'ClipOut' }
+        else { Join-Path $(if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }) 'ClipOut' }
     }
     if (-not $dataDir) {
-        $dataDir = if ($env:CLIPLAST_DATA_DIR) { $env:CLIPLAST_DATA_DIR }
-        elseif ($IsWindows) { Join-Path $env:LOCALAPPDATA 'ClipLast' }
-        else { Join-Path ([IO.Path]::GetTempPath()) "ClipLast-$([Environment]::UserName)" }
+        $dataDir = if ($env:CLIPOUT_DATA_DIR) { $env:CLIPOUT_DATA_DIR }
+        elseif ($IsWindows) { Join-Path $env:LOCALAPPDATA 'ClipOut' }
+        else { Join-Path ([IO.Path]::GetTempPath()) "ClipOut-$([Environment]::UserName)" }
     }
 
     # --- files ----------------------------------------------------------------------
-    $target = Join-Path $ModuleRoot 'ClipLast'
+    $target = Join-Path $ModuleRoot 'ClipOut'
     try {
         if (Test-Path -LiteralPath $target) {
             # only ever delete a folder that really is this module
-            if ((Test-Path -LiteralPath (Join-Path $target 'ClipLast.psm1'))) {
+            if ((Test-Path -LiteralPath (Join-Path $target 'ClipOut.psm1'))) {
                 Remove-Item -LiteralPath $target -Recurse -Force
                 Say "  Module removed: $target"
             }
             else {
                 $problems++
-                Write-Host "  $target does not look like ClipLast; left alone." -ForegroundColor Yellow
+                Write-Host "  $target does not look like ClipOut; left alone." -ForegroundColor Yellow
             }
         }
         else {
@@ -147,10 +147,10 @@ $script:ClUninstallOk = & {
     }
 
     if ($problems) {
-        Write-Host "ClipLast was removed with $problems warning(s), see above." -ForegroundColor Yellow
+        Write-Host "ClipOut was removed with $problems warning(s), see above." -ForegroundColor Yellow
         return $false
     }
-    Write-Host 'ClipLast is uninstalled.' -ForegroundColor Green
+    Write-Host 'ClipOut is uninstalled.' -ForegroundColor Green
     Say '  Other PowerShell windows that are already open keep it until you close them.'
     return $true
 }

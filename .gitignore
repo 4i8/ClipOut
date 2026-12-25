@@ -2,7 +2,7 @@
 *.log
 *.tmp
 *.bak
-*.cliplast-backup
+*.clipout-backup
 /out/
 /dist/
 /TestResults/

@@ -74,7 +74,7 @@ function Resolve-ClName([string]$Name) {
 }
 
 function Get-ClLineInfo([string]$Line) {
-    # Decide from the command line alone: is it `cl`? does it need a real terminal?
+    # Decide from the command line alone: is it the clipboard command? does it need a real terminal?
     $info = @{ IsCl = $false; Tty = $false; Gap = $false }
     $tokens = $null; $errs = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($Line, [ref]$tokens, [ref]$errs)
@@ -88,11 +88,11 @@ function Get-ClLineInfo([string]$Line) {
         $first = $false
 
         $argText = ($c.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.Extent.Text }) -join ' '
-        if ($global:ClipLast.TtyCommands.Contains($name)) { $info.Tty = $true }
-        elseif (-not $argText -and $global:ClipLast.TtyWhenBare.Contains($name)) { $info.Tty = $true }
+        if ($global:ClipOut.TtyCommands.Contains($name)) { $info.Tty = $true }
+        elseif (-not $argText -and $global:ClipOut.TtyWhenBare.Contains($name)) { $info.Tty = $true }
         else {
             $full = ("$name $argText").Trim()
-            foreach ($p in $global:ClipLast.TtyPatterns) {
+            foreach ($p in $global:ClipOut.TtyPatterns) {
                 if ($full -match $p) { $info.Tty = $true; break }
             }
         }
@@ -137,7 +137,7 @@ function Set-ClNativeCapture([bool]$Redirect) {
         $script:Cl.Levers = $lev
         if (-not $lev.Scrape -and -not $script:Cl.Warned) {
             $script:Cl.Warned = $true
-            Write-Warning 'ClipLast: this PowerShell build has no screen-scrape switch; native output is captured from the screen only (may be incomplete).'
+            Write-Warning 'ClipOut: this PowerShell build has no screen-scrape switch; native output is captured from the screen only (may be incomplete).'
         }
     }
     try {
@@ -171,8 +171,143 @@ function Install-ClPrompt {
 
 function Get-ClHistoryLimit {
     $limit = 0
-    if ([int]::TryParse([string]$global:ClipLast.HistoryLimit, [ref]$limit) -and $limit -ge 1) { return $limit }
+    if ([int]::TryParse([string]$global:ClipOut.HistoryLimit, [ref]$limit) -and $limit -ge 1) { return $limit }
     $script:ClDefaults.HistoryLimit
+}
+
+function Complete-ClPending([long]$Now) {
+    # Turns the command that last ran into a history entry, once. Called when the next
+    # line is accepted, and by the keyboard shortcuts (which copy before any next line).
+    $s = $script:Cl
+    $p = $s.Pending
+    if (-not $p -or $p.IsCl -or $p.Done) { return }
+    $end = if ($s.PromptMark -ge $p.Start -and $s.PromptMark -le $Now) { $s.PromptMark } else { $Now }
+    $entry = if ($s.Engine -eq 'Pty') {
+        @{ Engine = 'Pty'; Start = $p.Start; End = $end; Seq = $p.Seq; Text = $p.Text
+            Cols = $p.Cols; Rows = $p.Rows; Row = $p.Row; Tty = $false; Gap = $false; Errors = $null }
+    } else {
+        @{ Engine = 'Transcript'; Start = $p.Start; End = $end; Text = $p.Text; Tty = $p.Tty
+            Gap = $p.Gap; Errors = $global:__ClErrorSink }
+    }
+    $s.Last = $entry
+    $s.History.Add($entry)
+    $limit = Get-ClHistoryLimit
+    while ($s.History.Count -gt $limit) { $s.History.RemoveAt(0); $s.Dropped++ }
+    $p.Done = $true
+}
+
+function ConvertTo-ClChord([string]$Text) {
+    # 'ALT+C' -> 'Alt+c', the way PSReadLine lists it. $null when it is not a key chord.
+    # Letters carry no case here: Register-ClKeys binds the upper-case form as well, so a
+    # shortcut works with Caps Lock on or Shift held.
+    if ([string]::IsNullOrWhiteSpace($Text) -or $Text -match ',') { return $null }
+    if (-not ('Microsoft.PowerShell.ConsoleKeyChordConverter' -as [type])) { try { Import-Module PSReadLine -Global -ErrorAction Stop } catch { } }
+    if ('Microsoft.PowerShell.ConsoleKeyChordConverter' -as [type]) {
+        try { $null = [Microsoft.PowerShell.ConsoleKeyChordConverter]::Convert($Text.Trim()) } catch { return $null }
+    } elseif ($Text -notmatch '^\s*((ctrl|alt|shift)\s*\+\s*)*[A-Za-z0-9]{1,12}\s*$') { return $null }
+    $parts = @($Text.Trim() -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($parts.Count -lt 1) { return $null }
+    $key = $parts[-1]
+    $given = if ($parts.Count -gt 1) { $parts[0..($parts.Count - 2)] } else { @() }
+    $mods = @(foreach ($m in 'Ctrl', 'Alt', 'Shift') { if ($given -contains $m) { $m } })
+    # a plain letter or digit would stop the user typing it: Ctrl or Alt, or a function key
+    if ($mods -notcontains 'Ctrl' -and $mods -notcontains 'Alt' -and $key -notmatch '^F([1-9]|1[0-9]|2[0-4])$') { return $null }
+    if ($key -match '^[A-Za-z]$') { $key = $key.ToLowerInvariant(); $mods = @($mods | Where-Object { $_ -ne 'Shift' }) }
+    elseif ($key.Length -eq 1) { } else { $key = $key.Substring(0, 1).ToUpperInvariant() + $key.Substring(1) }
+    (@($mods) + $key) -join '+'
+}
+
+function Get-ClKeyState([string[]]$Chords) {
+    # what the given keys currently run, as one comparable string
+    if (-not $Chords) { return '' }
+    $now = @{}
+    try { foreach ($h in Get-PSReadLineKeyHandler -Chord $Chords -ErrorAction Stop) { $now[$h.Key] = $h.Function } } catch { }
+    (@($Chords | ForEach-Object { "$_=$($now[$_])" })) -join ';'
+}
+
+function Unregister-ClKeys {
+    # removes our bindings only; a key the user has since bound to something else stays
+    foreach ($k in @($script:Cl.Keys)) {
+        try {
+            $h = @(Get-PSReadLineKeyHandler -Chord $k.Chord -ErrorAction Stop)[0]
+            if ($h -and $h.Function -like 'ClipOut*') { Remove-PSReadLineKeyHandler -Chord $k.Chord -ErrorAction Stop }
+        } catch { }
+    }
+    $script:Cl.Keys = @()
+    $script:Cl.KeyNotes = @{}
+    $script:Cl.KeyWatch = @()
+    $script:Cl.KeyState = ''
+}
+
+function Sync-ClKeys {
+    # Before each line is read: bind again if something changed under us. A profile line
+    # such as `Set-PSReadLineOption -EditMode Windows` after ClipOut wipes custom bindings.
+    if (-not $script:Cl.KeyWatch) { return }
+    if ((Get-ClKeyState $script:Cl.KeyWatch) -cne $script:Cl.KeyState) { Register-ClKeys }
+}
+
+function Register-ClKeys {
+    # Binds the two shortcuts, unless they are switched off. A key that already does
+    # something else in this session is left alone and reported by Get-ClipOutKey.
+    Unregister-ClKeys
+    $cfg = $script:Config.Keys
+    if (-not $cfg.Enabled -or -not $script:Cl.Active) { return }
+    $bound = [hashtable]::new([StringComparer]::Ordinal)
+    try { foreach ($h in Get-PSReadLineKeyHandler -Bound) { $bound[$h.Key] = $h.Function } } catch { }
+    $set = @(
+        @{ Scope = 'last'; Text = $cfg.Last; Name = 'ClipOutCopyLast'; Help = 'Copy the output of the last command'; Block = { Invoke-ClKey 'last' } }
+        @{ Scope = 'all'; Text = $cfg.All; Name = 'ClipOutCopyAll'; Help = 'Copy every captured output of this session'; Block = { Invoke-ClKey 'all' } }
+    )
+    $keys = [System.Collections.Generic.List[hashtable]]::new()
+    foreach ($k in $set) {
+        $chord = ConvertTo-ClChord $k.Text
+        if (-not $chord) { $script:Cl.KeyNotes[$k.Scope] = "'$($k.Text)' is not a valid key"; continue }
+        if ($bound.ContainsKey($chord) -and $bound[$chord] -notlike 'ClipOut*') {
+            $script:Cl.KeyNotes[$k.Scope] = "$chord already runs $($bound[$chord]) here, so it was left alone"
+            continue
+        }
+        try {
+            Set-PSReadLineKeyHandler -Chord $chord -BriefDescription $k.Name -Description $k.Help -ScriptBlock $k.Block -ErrorAction Stop
+            $keys.Add(@{ Scope = $k.Scope; Chord = $chord; Twin = $false })
+            $bound[$chord] = $k.Name
+        } catch { $script:Cl.KeyNotes[$k.Scope] = $_.Exception.Message; continue }
+        # the same letter in upper case (Caps Lock on, or Shift held), when that is free
+        if ($chord -cmatch '^(.*\+)([a-z])$') {
+            $twin = $Matches[1] + $Matches[2].ToUpperInvariant()
+            if (-not $bound.ContainsKey($twin) -or $bound[$twin] -like 'ClipOut*') {
+                try {
+                    Set-PSReadLineKeyHandler -Chord $twin -BriefDescription $k.Name -Description $k.Help -ScriptBlock $k.Block -ErrorAction Stop
+                    $keys.Add(@{ Scope = $k.Scope; Chord = $twin; Twin = $true })
+                    $bound[$twin] = $k.Name
+                } catch { }
+            }
+        }
+    }
+    $script:Cl.Keys = $keys.ToArray()
+    $script:Cl.KeyWatch = @(@($set | ForEach-Object { ConvertTo-ClChord $_.Text } | Where-Object { $_ }) + @($keys | Where-Object { $_.Twin } | ForEach-Object { $_.Chord }))
+    $script:Cl.KeyState = Get-ClKeyState $script:Cl.KeyWatch
+}
+
+function Invoke-ClKey([string]$Scope) {
+    # Runs inside PSReadLine while a line is being edited: finish the entry of the
+    # command that just ran, copy, print the result under the line being typed, then
+    # draw the prompt and that line again below it.
+    $rl = [Microsoft.PowerShell.PSConsoleReadLine]
+    $line = $null; $cursor = 0
+    try {
+        $rl::GetBufferState([ref]$line, [ref]$cursor)
+        $rl::SetCursorPosition("$line".Length)
+    } catch { }
+    try {
+        $now = if ($script:Cl.Engine -eq 'Pty') { Get-ClLength } else { Get-ClSettledLength }
+        Complete-ClPending $now
+        [Console]::Out.WriteLine()
+        Copy-LastOutput -Scope $Scope
+    } catch { }
+    finally {
+        try { $rl::InvokePrompt($null, [Console]::CursorTop) } catch { try { $rl::InvokePrompt() } catch { } }
+        try { $rl::SetCursorPosition($cursor) } catch { }
+    }
 }
 
 function Invoke-ClAccept([string]$Line) {
@@ -191,25 +326,15 @@ function Invoke-ClAccept([string]$Line) {
             $p = $null
         }
     }
-    if ($p -and -not $p.IsCl) {
-        $end = if ($s.PromptMark -ge $p.Start -and $s.PromptMark -le $now) { $s.PromptMark } else { $now }
-        $entry = @{
-            Engine = 'Transcript'; Start = $p.Start; End = $end; Text = $p.Text; Tty = $p.Tty
-            Gap = $p.Gap; Errors = $global:__ClErrorSink
-        }
-        $s.Last = $entry
-        $s.History.Add($entry)
-        $limit = Get-ClHistoryLimit
-        while ($s.History.Count -gt $limit) { $s.History.RemoveAt(0); $s.Dropped++ }
-    }
+    Complete-ClPending $now
 
     $info = try { Get-ClLineInfo $Line } catch { @{ IsCl = $false; Tty = $false; Gap = $false } }
-    $tty = switch ($global:ClipLast.Mode) {
+    $tty = switch ($global:ClipOut.Mode) {
         'Tty'      { $true }
         'Redirect' { $false }
         default    { $info.Tty }
     }
-    $s.Pending = @{ Start = $now; Text = $Line; IsCl = $info.IsCl; Tty = $tty; Gap = $info.Gap }
+    $s.Pending = @{ Done = $false; Start = $now; Text = $Line; IsCl = $info.IsCl; Tty = $tty; Gap = $info.Gap }
     if (-not $info.IsCl) {
         $global:__ClErrorSink = [System.Collections.Generic.List[object]]::new()
     }
@@ -218,7 +343,7 @@ function Invoke-ClAccept([string]$Line) {
     try { Install-ClPrompt } catch { }
 }
 
-function Initialize-ClipLast {
+function Initialize-ClipOut {
     if ($script:Cl.Active) { return }
     if ($Host.Name -ne 'ConsoleHost') { return }
     # one-shot invocations (pwsh -c ..., pwsh -File ...) are left alone
@@ -228,7 +353,7 @@ function Initialize-ClipLast {
     if ([Console]::IsInputRedirected) { return }
 
     try { Import-Module PSReadLine -Global -ErrorAction Stop } catch {
-        Write-Warning 'ClipLast: PSReadLine is not available, cl is disabled.'
+        Write-Warning 'ClipOut: PSReadLine is not available, the clipboard command is disabled.'
         return
     }
 
@@ -254,6 +379,7 @@ function Initialize-ClipLast {
             if (-not (Install-ClReadLineHook)) { return }
             Install-ClPrompt
             $script:Cl.Active = $true
+            Register-ClKeys
             return
         }
     }
@@ -273,7 +399,7 @@ function Initialize-ClipLast {
         # could not look inside the engine and the file is locked: it is ours and running
         $reuse = ($null -eq $alive) -and -not $removed
         if (-not $reuse -and -not (Start-ClTranscript)) {
-            Write-Warning 'ClipLast: could not start the capture transcript, the clipboard command is disabled.'
+            Write-Warning 'ClipOut: could not start the capture transcript, the clipboard command is disabled.'
             return
         }
     }
@@ -295,14 +421,15 @@ function Initialize-ClipLast {
     } catch { }
     $global:__ClErrorSink = [System.Collections.Generic.List[object]]::new()
 
-    if ($IsWindows -and $global:ClipLast.Utf8) {
+    if ($IsWindows -and $global:ClipOut.Utf8) {
         try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }
     }
 
     if (-not (Install-ClReadLineHook)) { return }
     Install-ClPrompt
-    Set-ClNativeCapture ($global:ClipLast.Mode -ne 'Tty')
+    Set-ClNativeCapture ($global:ClipOut.Mode -ne 'Tty')
     $script:Cl.Active = $true
+    Register-ClKeys
 }
 
 function Install-ClReadLineHook {
@@ -310,21 +437,22 @@ function Install-ClReadLineHook {
     # PSConsoleHostReadLine to read each line. A global ALIAS with that name wins over
     # the function, so our reader is called first and then calls whatever function is
     # current. Replacing the function instead would not survive a profile that imports
-    # PSReadLine (or a shell-integration script) after ClipLast: that re-defines it.
+    # PSReadLine (or a shell-integration script) after ClipOut: that re-defines it.
     if (-not $function:global:PSConsoleHostReadLine) {
-        Write-Warning 'ClipLast: PSConsoleHostReadLine not found, the clipboard command is disabled.'
+        Write-Warning 'ClipOut: PSConsoleHostReadLine not found, the clipboard command is disabled.'
         return $false
     }
-    Set-Item -Path function:global:__ClipLastReadLine -Value {
+    Set-Item -Path function:global:__ClipOutReadLine -Value {
         [System.Diagnostics.DebuggerHidden()]
         param()
         $ok = $?
         try { Install-ClPrompt } catch { }                       # a theme may have replaced `prompt`
+        try { Sync-ClKeys } catch { }                            # the profile may have reset the key bindings
         if (-not $ok) { Write-Error 'x' -ErrorAction Ignore }    # hand PSReadLine the same $?
         $line = & $function:global:PSConsoleHostReadLine
         try { if (-not [string]::IsNullOrWhiteSpace($line)) { Invoke-ClAccept $line } } catch { }
         $line
     }
-    Set-Alias -Name PSConsoleHostReadLine -Value __ClipLastReadLine -Scope Global -Force
+    Set-Alias -Name PSConsoleHostReadLine -Value __ClipOutReadLine -Scope Global -Force
     $true
 }

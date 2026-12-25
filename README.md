@@ -98,6 +98,20 @@ To choose the command name during installation, or to use other options:
 | `-Source <folder>` | Install from a local clone instead of downloading. |
 | `-ModuleRoot <folder>`, `-ProfilePath <file>` | Non-default locations. |
 
+**From the PowerShell Gallery:**
+
+```powershell
+Install-PSResource ClipLast        # or: Install-Module ClipLast
+```
+
+The Gallery installs the module only. Add this as the **first line** of your profile (`notepad $PROFILE`), then open a new window:
+
+```powershell
+Import-Module ClipLast
+```
+
+It has to come first because the shell is re-hosted inside the terminal recorder at that line (see [How it works](#how-it-works)); anything above it would run twice. `using` statements and `#requires` may stay above it.
+
 **From a clone:**
 
 ```powershell
@@ -373,7 +387,7 @@ Include the output of `Get-ClState`, `$PSVersionTable`, and of the self-test in 
 
 ## Updating
 
-Run the install command again. The module files are replaced; your profile, command name and settings are kept.
+Run the install command again. The module files are replaced; your profile, command name and settings are kept. Gallery installs update with `Update-PSResource ClipLast`.
 
 ## Uninstalling
 
@@ -390,6 +404,8 @@ or, without network access, from the installed copy:
 This removes the ClipLast block from your profile (and a bare `Import-Module ClipLast` line from a manual install), the module folder, the settings file and the session recordings. Everything else in the profile stays as it is; a backup is written first. Add `-KeepSettings` (script-block form or local copy) to keep `config.json`.
 
 Windows that are already open keep ClipLast until you close them.
+
+If you installed from the PowerShell Gallery: remove the `Import-Module ClipLast` line from your profile, then `Uninstall-PSResource ClipLast`.
 
 ## Testing
 
